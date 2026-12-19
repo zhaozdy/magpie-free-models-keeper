@@ -406,25 +406,28 @@ test("a failing step is retried; a step that cannot work is not", async () => {
 
 const at = (y, mo, d, h, mi) => new Date(y, mo - 1, d, h, mi, 0, 0)
 
-test("it runs once the hour has come, and once a day", () => {
+test("it runs once the hour has come, and once per host", () => {
   const o = opts({ hour: 4 })
-  const none = { lastRunOn: "", lastTryOn: "" }
-  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 3, 59), opts: o, ...none }), false)
-  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 4, 0), opts: o, ...none }), true)
-  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 23, 30), opts: o, ...none }), true)
-  // tried today and it worked: not again
-  const today = { lastRunOn: "2026-12-19", lastTryOn: "2026-12-19" }
-  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 9, 0), opts: o, ...today }), false)
-  // tried today and every provider failed: not again either — tomorrow
-  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 9, 1), opts: o, lastRunOn: "", lastTryOn: "2026-12-19" }), false)
-  // yesterday's run doesn't count today
-  assert.equal(K.shouldRun({ now: at(2026, 12, 20, 4, 0), opts: o, lastRunOn: "2026-12-19", lastTryOn: "2026-12-19" }), true)
-  // unless asked to run again when the host starts — but only after a day that worked
+  // not due yet
+  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 3, 59), opts: o, lastRunOn: "", triedThisHost: false }), false)
+  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 4, 0), opts: o, lastRunOn: "", triedThisHost: false }), true)
+  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 23, 30), opts: o, lastRunOn: "", triedThisHost: false }), true)
+  // this host already ran once: not again, whatever came of it
+  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 9, 0), opts: o, lastRunOn: "", triedThisHost: true }), false)
+  // ran today and it worked: a fresh host doesn't run again (unless asked)
+  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 9, 0), opts: o, lastRunOn: "2026-12-19", triedThisHost: false }), false)
+  // ran yesterday: a fresh host runs today
+  assert.equal(K.shouldRun({ now: at(2026, 12, 20, 4, 0), opts: o, lastRunOn: "2026-12-19", triedThisHost: false }), true)
+  // a day every provider failed is tried once by this host, but a new host
+  // (the user fixed something, restarted) runs again once it is due
+  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 9, 0), opts: o, lastRunOn: "", triedThisHost: false }), true, "a failed day does not lock a fresh host out")
+  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 9, 1), opts: o, lastRunOn: "", triedThisHost: true }), false, "but the same host does not retry")
+  // unless asked to run again when the host starts
   const again = opts({ hour: 4, runOnStartIfDoneToday: true })
-  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 9, 0), opts: again, ...today }), true)
-  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 9, 0), opts: again, lastRunOn: "", lastTryOn: "2026-12-19" }), false)
-  // the host restarting after the hour, never having tried today: it runs
-  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 11, 5), opts: o, lastRunOn: "2026-12-18", lastTryOn: "2026-12-18" }), true)
+  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 9, 0), opts: again, lastRunOn: "2026-12-19", triedThisHost: false }), true)
+  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 9, 0), opts: again, lastRunOn: "2026-12-19", triedThisHost: true }), false)
+  // the host restarting after the hour, never having run today: it runs
+  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 11, 5), opts: o, lastRunOn: "2026-12-18", triedThisHost: false }), true)
 })
 
 test("jitter moves today's time by a fixed amount that never goes back", () => {
@@ -551,23 +554,25 @@ test("the cache folder is XDG_CACHE_HOME/magpie, else ~/.cache/magpie, as magpie
 
 // ---- state ------------------------------------------------------------------
 
-test("state remembers the day it ran — and the day it only tried — and survives the host restarting", () => {
+test("state remembers the day it ran, and survives the host restarting", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fmk-"))
   try {
     const s0 = K.readState(fs, dir)
     assert.equal(s0.lastRunOn, "")
-    assert.equal(s0.lastTryOn, "")
-    K.writeState(fs, dir, { ...s0, lastRunOn: "2026-12-19", lastTryOn: "2026-12-19" })
+    K.writeState(fs, dir, { ...s0, lastRunOn: "2026-12-19" })
     assert.equal(K.readState(fs, dir).lastRunOn, "2026-12-19")
-    // a day every provider failed: tried, not run
-    K.writeState(fs, dir, { ...s0, lastRunOn: "", lastTryOn: "2026-12-19" })
+    // a day every provider failed writes no day: the next host may run again
+    K.writeState(fs, dir, { ...s0, lastRunOn: "" })
     assert.equal(K.readState(fs, dir).lastRunOn, "")
-    assert.equal(K.readState(fs, dir).lastTryOn, "2026-12-19")
     // a damaged file reads as "never ran", which runs once more, never never
     fs.writeFileSync(K.stateFile(dir), "{not json")
-    assert.equal(K.readState(fs, dir).lastTryOn, "")
-    fs.writeFileSync(K.stateFile(dir), JSON.stringify({ lastRunOn: 20261219, lastTryOn: "yesterday" }))
-    assert.equal(K.readState(fs, dir).lastTryOn, "")
+    assert.equal(K.readState(fs, dir).lastRunOn, "")
+    // a day that isn't a date is no day
+    fs.writeFileSync(K.stateFile(dir), JSON.stringify({ lastRunOn: 20261219 }))
+    assert.equal(K.readState(fs, dir).lastRunOn, "")
+    // a state file from the version that kept lastTryOn still reads fine
+    fs.writeFileSync(K.stateFile(dir), JSON.stringify({ lastRunOn: "2026-12-18", lastTryOn: "2026-12-19" }))
+    assert.equal(K.readState(fs, dir).lastRunOn, "2026-12-18")
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

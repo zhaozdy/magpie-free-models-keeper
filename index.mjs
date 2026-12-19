@@ -428,17 +428,20 @@ const dueAt = (now, opts) => {
   return wallToUtc(w.y, w.mo, w.d, opts.hour, shift, opts.timezone)
 }
 
-// shouldRun 说现在该不该跑：过了今天的到点时刻，并且今天还没有试过（或者：
-// 今天成功跑过了，但用户说宿主起来后再跑一次）。
+// shouldRun 说现在该不该跑：过了今天的到点时刻，并且——
+//   - 这个宿主实例还没试过（triedThisHost，内存里），并且
+//   - 今天还没成功跑过（lastRunOn，文件里），除非用户要 runOnStartIfDoneToday。
 //
-// 「试过」和「成功过」是两回事：一个所有供应商都失败的日子也记作试过 ——
-// 否则每个 tick 都会再去把上游撞一遍。只有 runOnStartIfDoneToday 能让同一天
-// 再跑一次，而它只对「今天成功过」有效：失败的日子不会被它变成无限重试。
-const shouldRun = ({ now, opts, lastRunOn, lastTryOn }) => {
+// 「别每个 tick 重试」是内存里的（一次失败不该让每个 tick 都去撞上游）；
+// 文件里只记「哪天成功跑过」。宿主重启后 triedThisHost 归零 —— 重启往往
+// 正是用户修了点什么之后（改了配置、清了状态、换了密钥），所以到点了就该
+// 再跑一次，而不会被上一次的失败锁死一整天。
+const shouldRun = ({ now, opts, lastRunOn, triedThisHost }) => {
   if (now < dueAt(now, opts)) return false
+  if (triedThisHost) return false
   const zone = opts.timezone
-  if (lastTryOn !== localDay(now, zone)) return true // 今天还没试过
-  return opts.runOnStartIfDoneToday && lastRunOn === localDay(now, zone)
+  if (lastRunOn === localDay(now, zone)) return opts.runOnStartIfDoneToday
+  return true
 }
 
 // nextDelay 是到下一次检查的毫秒数：到点前等到点（最多一个 tick）。
@@ -461,10 +464,11 @@ const readState = (fs, dir) => {
     const v = JSON.parse(fs.readFileSync(stateFile(dir), "utf8"))
     if (v && typeof v === "object" && !Array.isArray(v)) {
       const day = (x) => (typeof x === "string" && /^\d{4}-\d{2}-\d{2}$/.test(x) ? x : "")
-      return { version: STATE_VERSION, lastRunOn: day(v.lastRunOn), lastTryOn: day(v.lastTryOn), lastReports: Array.isArray(v.lastReports) ? v.lastReports.slice(-50) : [] }
+      // lastTryOn 是旧版本留下的，不再读；只认「哪天成功跑过」
+      return { version: STATE_VERSION, lastRunOn: day(v.lastRunOn), lastReports: Array.isArray(v.lastReports) ? v.lastReports.slice(-50) : [] }
     }
   } catch {}
-  return { version: STATE_VERSION, lastRunOn: "", lastTryOn: "", lastReports: [] }
+  return { version: STATE_VERSION, lastRunOn: "", lastReports: [] }
 }
 
 const writeState = (fs, dir, state) => {
@@ -577,6 +581,7 @@ const start = async (input, options) => {
   // 让任何东西漏出去 —— 最坏情况是这一轮没跑成，日志里有一行错误。
   // running 保证同一时刻只有一轮：上一轮还没跑完时来了下一次 tick，直接跳过。
   let running = false
+  let triedThisHost = false // 这个宿主实例跑过没有：防每个 tick 重试
   let pending = null
   let stopped = false
   const tick = async () => {
@@ -589,15 +594,13 @@ const start = async (input, options) => {
     try {
       const state = readState(fs, dir)
       const now = new Date()
-      if (!shouldRun({ now, opts, lastRunOn: state.lastRunOn, lastTryOn: state.lastTryOn })) {
-        wait = nextDelay({ now, opts }) // 还没到点：等到点（最多一个 tick）
+      if (!shouldRun({ now, opts, lastRunOn: state.lastRunOn, triedThisHost })) {
+        wait = nextDelay({ now, opts }) // 还没到点，或这一轮已经跑过：等到点
         return
       }
-      // 今天试过了 —— 不论成败，先记下来再跑。一个所有供应商都失败的日子，
-      // 不该每个 tick 都再去把上游撞一遍（获取 + 测试 + 重试）；明天的到点再试。
-      // 先记再跑：跑的过程中宿主被重启，也不会接着再跑一轮。
-      state.lastTryOn = localDay(now, opts.timezone)
-      if (!writeState(fs, dir, state)) say("warn", "状态文件写不进去（" + stateFile(dir) + "）：宿主重启后今天可能会再跑一次。")
+      // 这个宿主实例就此算试过，成不成都一样：失败的日子不该每个 tick 都去
+      // 撞上游。重启宿主会归零 —— 那时到点了就再跑。
+      triedThisHost = true
       await runAll()
     } catch (e) {
       try {

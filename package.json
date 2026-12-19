@@ -1,6 +1,6 @@
 {
   "name": "magpie-free-models-keeper",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "magpie plugin: every day, press a provider's own buttons for it — fetch the model list, keep the free ones (Free only), test them (Test models), and save those that answer as its picks (Working only). Runs magpie's own commands; no keys, no permissions.",
   "type": "module",
   "main": "./index.mjs",
@@ -23,6 +23,7 @@
       "enabled": true,
       "providers": [],
       "hour": 4,
+      "timezone": "Asia/Shanghai",
       "jitterMinutes": 0
     }
   }

@@ -46,6 +46,10 @@ const DEFAULTS = {
   tickMs: 60_000,
   // 宿主起来后等多少秒再第一次检查（给 magpie 时间起来）。
   startDelayMs: 60_000,
+  // 「每天几点」按哪个时区算。容器里的 magpie 多半跑在 UTC，而人想的是
+  // 自己的钟点：这里写 IANA 的名字（Asia/Shanghai、Europe/Berlin…），
+  // hour 就是那个地方的钟点。"local" 按容器自己的时区（容器设了 TZ 时用）。
+  timezone: "Asia/Shanghai",
 }
 
 // StepError 是四步里某一步的失败；step 说的是哪一步。
@@ -74,6 +78,34 @@ const asInt = (v, lo, hi, fallback) => {
 
 const asBool = (v, fallback) => (typeof v === "boolean" ? v : fallback)
 
+// timezoneOf 是一个能用的时区名：用户给的（Intl 认得才行），"local"（容器
+// 自己的），否则默认。Intl 不认的名字会在后面每次格式化时抛错，所以在这里
+// 就验掉。
+const timezoneOf = (v) => {
+  const t = trim(v)
+  if (!t) return DEFAULTS.timezone
+  if (t.toLowerCase() === "local") return "local"
+  try {
+    // 认得：交回 Intl 自己的写法（大小写规范），后面按它格式化
+    const canonical = new Intl.DateTimeFormat("en-US", { timeZone: t }).resolvedOptions().timeZone
+    return canonical || t
+  } catch {
+    return DEFAULTS.timezone
+  }
+}
+
+// wall 是 d 在 zone 的「墙上时间」：{ y, mo, d, h, mi }，mo 是 0–11（和 Date
+// 一样）。zone "local" 用运行环境自己的时区。
+// 用 Intl 而不是偏移量算：夏令时、半时区（印度 +5:30）、 Nepal 的 +5:45 都对。
+const wall = (d, zone) => {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    ...(zone === "local" ? {} : { timeZone: zone }),
+    year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", hourCycle: "h23",
+  }).formatToParts(d)
+  const get = (type) => Number(parts.find((p) => p.type === type)?.value)
+  return { y: get("year"), mo: get("month") - 1, d: get("day"), h: get("hour"), mi: get("minute") }
+}
+
 // mergeOptions 把用户选项并到默认值上；类型不对的字段回落到默认值。
 const mergeOptions = (o) => {
   o = o && typeof o === "object" && !Array.isArray(o) ? o : {}
@@ -89,6 +121,7 @@ const mergeOptions = (o) => {
     retryDelayMs: asInt(o.retryDelayMs, 0, 600_000, DEFAULTS.retryDelayMs),
     tickMs: asInt(o.tickMs, 10_000, 3_600_000, DEFAULTS.tickMs),
     startDelayMs: asInt(o.startDelayMs, 0, 3_600_000, DEFAULTS.startDelayMs),
+    timezone: timezoneOf(o.timezone),
     // 高级：覆盖 magpie 可执行文件和缓存目录（一般不用设）
     magpieExe: trim(o.magpieExe),
     cacheDir: trim(o.cacheDir),
@@ -363,18 +396,36 @@ const withRetries = async (fn, opts) => {
 
 const pad = (n) => String(n).padStart(2, "0")
 
-// localDay 是本地日期 "YYYY-MM-DD"（一天按本机日历算，不按滚动 24 小时）。
-const localDay = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+// localDay 是 d 在 opts 时区的日期 "YYYY-MM-DD"（一天按那个地方的日历算，
+// 不按滚动 24 小时）。
+const localDay = (d, zone = "local") => {
+  const w = wall(d, zone)
+  return `${w.y}-${pad(w.mo + 1)}-${pad(w.d)}`
+}
 
-// dueAt 是「今天到点」的时刻：opts.hour 点，加上按日期固定的错峰偏移。
-const dueAt = (now, opts) => {
-  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), opts.hour, 0, 0, 0)
-  if (opts.jitterMinutes > 0) {
-    // 当天固定偏移：同一天里每次判断都一样，不会到了又退回去
-    const seed = (now.getFullYear() * 372 + (now.getMonth() + 1) * 31 + now.getDate()) % 997
-    d.setMinutes(d.getMinutes() + (seed % (opts.jitterMinutes + 1)))
+// wallToUtc 是 zone 的墙上时间对应的时刻：那个地方的 y-mo-d h:mi。
+// 做法是先按 UTC 猜一个时刻，再看它在那里实际是几点，差多少补多少（两次
+// 就够：时区偏移不会因为猜错的那几小时而变，除非正好跨了夏令时切换，那种
+// 日子会差一小时，可以接受）。
+const wallToUtc = (y, mo, d, h, mi, zone) => {
+  if (zone === "local") return new Date(y, mo, d, h, mi, 0, 0)
+  let t = Date.UTC(y, mo, d, h, mi, 0, 0)
+  for (let i = 0; i < 2; i++) {
+    const w = wall(new Date(t), zone)
+    const want = Date.UTC(y, mo, d, h, mi, 0, 0)
+    const have = Date.UTC(w.y, w.mo, w.d, w.h, w.mi, 0, 0)
+    t -= have - want
   }
-  return d
+  return new Date(t)
+}
+
+// dueAt 是「今天到点」的时刻：opts 时区的 opts.hour 点，加上按日期固定的
+// 错峰偏移。now 是当前时刻（Date）。
+const dueAt = (now, opts) => {
+  const w = wall(now, opts.timezone)
+  const seed = (w.y * 372 + (w.mo + 1) * 31 + w.d) % 997
+  const shift = opts.jitterMinutes > 0 ? seed % (opts.jitterMinutes + 1) : 0
+  return wallToUtc(w.y, w.mo, w.d, opts.hour, shift, opts.timezone)
 }
 
 // shouldRun 说现在该不该跑：过了今天的到点时刻，并且今天还没有试过（或者：
@@ -385,8 +436,9 @@ const dueAt = (now, opts) => {
 // 再跑一次，而它只对「今天成功过」有效：失败的日子不会被它变成无限重试。
 const shouldRun = ({ now, opts, lastRunOn, lastTryOn }) => {
   if (now < dueAt(now, opts)) return false
-  if (lastTryOn !== localDay(now)) return true // 今天还没试过
-  return opts.runOnStartIfDoneToday && lastRunOn === localDay(now)
+  const zone = opts.timezone
+  if (lastTryOn !== localDay(now, zone)) return true // 今天还没试过
+  return opts.runOnStartIfDoneToday && lastRunOn === localDay(now, zone)
 }
 
 // nextDelay 是到下一次检查的毫秒数：到点前等到点（最多一个 tick）。
@@ -514,7 +566,7 @@ const start = async (input, options) => {
       say("error", `运行结束：${reports.length} 个供应商，一个都没完成。`)
     }
     // 今天跑过了（至少一个供应商完整走完四步）。没完成的那些明天会再试。
-    if (done.length > 0) state.lastRunOn = localDay(new Date())
+    if (done.length > 0) state.lastRunOn = localDay(new Date(), opts.timezone)
     state.lastReports = reports.map((r) => (r.error ? { id: r.id, at: r.at, error: r.error } : { id: r.id, at: r.at, listed: r.listed, free: r.free, tested: r.tested, ok: r.ok, failed: r.failed, kept: r.kept, note: r.note, saved: r.saved }))
     if (!writeState(fs, dir, state)) say("warn", "状态文件写不进去（" + stateFile(dir) + "）：宿主重启后今天可能会再跑一次。")
     return noMagpie
@@ -544,7 +596,7 @@ const start = async (input, options) => {
       // 今天试过了 —— 不论成败，先记下来再跑。一个所有供应商都失败的日子，
       // 不该每个 tick 都再去把上游撞一遍（获取 + 测试 + 重试）；明天的到点再试。
       // 先记再跑：跑的过程中宿主被重启，也不会接着再跑一轮。
-      state.lastTryOn = localDay(now)
+      state.lastTryOn = localDay(now, opts.timezone)
       if (!writeState(fs, dir, state)) say("warn", "状态文件写不进去（" + stateFile(dir) + "）：宿主重启后今天可能会再跑一次。")
       await runAll()
     } catch (e) {
@@ -586,7 +638,7 @@ const start = async (input, options) => {
   // 宿主起来后过一会儿先看一眼：已经过了今天的到点时刻而今天还没跑，就跑。
   arm(opts.startDelayMs)
 
-  say("info", `已就绪：每天 ${pad(opts.hour)}:00 左右（本机时间）处理 ${opts.providers.join(", ")}，用 ${magpieExe(opts)}。`)
+  say("info", `已就绪：每天 ${pad(opts.hour)}:00 左右（${opts.timezone === "local" ? "容器本地时间" : opts.timezone}）处理 ${opts.providers.join(", ")}，用 ${magpieExe(opts)}。`)
   return {}
 }
 

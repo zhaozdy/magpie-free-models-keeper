@@ -32,7 +32,8 @@ magpie plugin options magpie-free-models-keeper '{"providers":["openrouter","my-
 | 选项 | 默认 | 说明 |
 | --- | --- | --- |
 | `providers` | `[]` | 要处理的供应商 id。空 = 不处理任何供应商 |
-| `hour` | `4` | 本机时间每天几点跑（0–23） |
+| `hour` | `4` | 每天几点跑（0–23），按 `timezone` 的钟点 |
+| `timezone` | `Asia/Shanghai` | `hour` 按哪个时区算（IANA 名字）。容器里的 magpie 多半是 UTC，所以不按容器的时间；设成 `local` 则按容器自己的时区 |
 | `jitterMinutes` | `0` | 到点后最多再晚几分钟（错峰用） |
 | `enabled` | `true` | 设为 `false` 暂停 |
 | `testBatchSize` | `10` | 一批同时测多少个模型（magpie 自己按 4 并发、整批 90 秒上限执行，模型多时自动分批） |
@@ -61,7 +62,7 @@ magpie plugin options magpie-free-models-keeper '{"providers":["openrouter","my-
 
 - **一天只跑一次。** 跑过的日期记在配置目录下的 `free-models-keeper.json` 里。magpie 重启插件宿主（添加/移除/开关任何插件都会）后，插件重新加载，靠这个文件知道今天已经跑过，不会再跑一遍。
 - **失败的日子也只试一次。** 如果某天所有供应商都没跑成（上游宕机、命令挂住……），这一天**不会**每隔几分钟再去撞一遍上游，而是留到明天的到点再试。`runOnStartIfDoneToday` 只对「今天成功过」的情况有效。
-- **什么时候跑。** 每天到 `hour` 点之后的第一次检查时跑；如果 magpie 那时没开着，下次启动时发现「今天到点了但还没跑」会补跑一次。
+- **什么时候跑。** 每天到 `hour` 点（`timezone` 的钟点，默认北京时间）之后的第一次检查时跑；如果 magpie 那时没开着，下次启动时发现「今天到点了但还没跑」会补跑一次。
 - **全部失败时照实保存空列表。** 如果某天所有免费模型都没应答，供应商的挑选会被清空（相当于「全不选」），agent 在该供应商恢复前用不了它的模型，第二天自动重试。
 - **任何一步出错，什么都不改。** 供应商的挑选保持原来的样子。
 

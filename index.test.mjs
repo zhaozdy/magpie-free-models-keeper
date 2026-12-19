@@ -442,6 +442,82 @@ test("nextDelay waits for the hour, then ticks", () => {
   assert.equal(K.nextDelay({ now: at(2026, 12, 19, 5, 0), opts: o }), 60_000)
 })
 
+// ---- the timezone: hour is a clock time in a place, not in the container ----
+//
+// The case this is for: magpie in a container runs on UTC, the person thinks in
+// their own clock. hour 4 with timezone Asia/Shanghai means 04:00 in Beijing,
+// which is 20:00 the day before in UTC.
+
+// utc makes a Date from a UTC clock time
+const utc = (y, mo, d, h, mi) => new Date(Date.UTC(y, mo - 1, d, h, mi, 0, 0))
+
+test("localDay is the day in the configured timezone, not the container's", () => {
+  // 2026-12-19 01:30 in Beijing is still 2026-12-18 in UTC
+  const d = utc(2026, 12, 18, 17, 30)
+  assert.equal(K.localDay(d, "Asia/Shanghai"), "2026-12-19")
+  assert.equal(K.localDay(d, "UTC"), "2026-12-18")
+  assert.equal(K.localDay(d, "America/New_York"), "2026-12-18", "12:30 in New York")
+  // 2026-12-19 02:00 in Beijing: the 19th there and in UTC
+  const e = utc(2026, 12, 18, 18, 0)
+  assert.equal(K.localDay(e, "Asia/Shanghai"), "2026-12-19")
+  assert.equal(K.localDay(e, "UTC"), "2026-12-18")
+  assert.equal(K.localDay(e, "Pacific/Kiritimati"), "2026-12-19", "UTC+14")
+  assert.equal(K.localDay(e, "Pacific/Pago_Pago"), "2026-12-18", "UTC-11")
+})
+
+test("dueAt is hour o'clock in the configured timezone", () => {
+  // hour 4 in Beijing on 2026-12-19 is 2026-12-18 20:00 UTC
+  const now = utc(2026, 12, 18, 0, 0) // any moment on Beijing's 19th after 08:00… take one
+  const at = K.dueAt(utc(2026, 12, 19, 2, 0), { hour: 4, jitterMinutes: 0, timezone: "Asia/Shanghai" })
+  assert.equal(+at, +utc(2026, 12, 18, 20, 0), "04:00 in Beijing")
+  void now
+  // the same hour in the container's own zone
+  const localAt = K.dueAt(utc(2026, 12, 19, 2, 0), { hour: 4, jitterMinutes: 0, timezone: "UTC" })
+  assert.equal(+localAt, +utc(2026, 12, 19, 4, 0), "04:00 UTC")
+  // a half-hour zone: 04:30 in Delhi is 23:00 UTC the day before
+  const delhi = K.dueAt(utc(2026, 12, 19, 2, 0), { hour: 4, jitterMinutes: 0, timezone: "Asia/Kolkata" })
+  assert.equal(+delhi, +utc(2026, 12, 18, 22, 30), "04:00 in Delhi (UTC+5:30)")
+  // "today" is the day in that zone too: at 01:00 Beijing on the 19th it is the 18th in UTC,
+  // and the next due time is still the 19th's 04:00 in Beijing
+  const early = K.dueAt(utc(2026, 12, 18, 17, 0), { hour: 4, jitterMinutes: 0, timezone: "Asia/Shanghai" })
+  assert.equal(+early, +utc(2026, 12, 18, 20, 0))
+  // a zone with daylight saving: 04:00 Berlin on a summer day is 02:00 UTC
+  const summer = K.dueAt(utc(2026, 6, 15, 10, 0), { hour: 4, jitterMinutes: 0, timezone: "Europe/Berlin" })
+  assert.equal(+summer, +utc(2026, 6, 15, 2, 0), "04:00 in Berlin in June (CEST, UTC+2)")
+  const winter = K.dueAt(utc(2026, 12, 15, 10, 0), { hour: 4, jitterMinutes: 0, timezone: "Europe/Berlin" })
+  assert.equal(+winter, +utc(2026, 12, 15, 3, 0), "04:00 in Berlin in December (CET, UTC+1)")
+})
+
+test("the day a run counts on is the day in the timezone", () => {
+  // It ran at 04:05 Beijing on the 19th (= 20:05 UTC on the 18th): that is the 19th
+  // in Beijing, so a look at 21:00 UTC (05:00 Beijing) sees it as done today.
+  const o = opts({ hour: 4, timezone: "Asia/Shanghai" })
+  const state = { lastRunOn: "2026-12-19", lastTryOn: "2026-12-19" }
+  assert.equal(K.shouldRun({ now: utc(2026, 12, 18, 21, 0), opts: o, ...state }), false, "ran today (Beijing)")
+  // and at 20:30 UTC on the 19th (= 04:30 Beijing on the 20th) it is a new day
+  assert.equal(K.shouldRun({ now: utc(2026, 12, 19, 20, 30), opts: o, ...state }), true, "a new day in Beijing")
+  // not yet 04:00 Beijing on the 19th: not due
+  assert.equal(K.shouldRun({ now: utc(2026, 12, 18, 19, 59), opts: o, lastRunOn: "", lastTryOn: "" }), false)
+  assert.equal(K.shouldRun({ now: utc(2026, 12, 18, 20, 0), opts: o, lastRunOn: "", lastTryOn: "" }), true, "04:00 sharp in Beijing")
+})
+
+test("the case from the container: hour 14 was set meaning Beijing, the clock was UTC", () => {
+  // 2026-12-19 06:10 UTC is 14:10 in Beijing. With hour 14 and no timezone
+  // (the container's UTC) that is 8 hours off; with the default timezone it is due now.
+  const now = utc(2026, 12, 19, 6, 10)
+  assert.equal(K.shouldRun({ now, opts: opts({ hour: 14, timezone: "UTC" }), lastRunOn: "", lastTryOn: "" }), false, "14:00 UTC is still to come")
+  assert.equal(K.shouldRun({ now, opts: opts({ hour: 14, timezone: "Asia/Shanghai" }), lastRunOn: "", lastTryOn: "" }), true, "14:00 in Beijing has passed")
+})
+
+test("timezone option: a name Intl knows, else local, else the default", () => {
+  assert.equal(K.mergeOptions({}).timezone, "Asia/Shanghai", "the default: where the containers aren't")
+  assert.equal(K.mergeOptions({ timezone: "Europe/Berlin" }).timezone, "Europe/Berlin")
+  assert.equal(K.mergeOptions({ timezone: "  utc  " }).timezone.toUpperCase(), "UTC", "case does not matter")
+  assert.equal(K.mergeOptions({ timezone: "local" }).timezone, "local")
+  assert.equal(K.mergeOptions({ timezone: "Mars/Olympus_Mons" }).timezone, "Asia/Shanghai", "not a zone: the default, never a crash")
+  assert.equal(K.mergeOptions({ timezone: 5 }).timezone, "Asia/Shanghai")
+})
+
 test("localDay is the calendar day", () => {
   assert.equal(K.localDay(at(2026, 1, 5, 23, 59)), "2026-01-05")
   assert.equal(K.localDay(at(2026, 12, 31, 0, 0)), "2026-12-31")

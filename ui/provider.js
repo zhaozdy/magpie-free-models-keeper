@@ -3,6 +3,11 @@
 //   { schedules: { [providerId]: { enabled: true, times: ["04:00", …] } }, … }
 // The panel cannot fetch anything; it only reads/writes its own options.
 //
+// The plugin's page sets the same options, so this panel reads them again when
+// the reader comes back to it (magpie.onVisibility, focus) and now and then
+// while it is open: a schedule saved on the page shows here without reloading
+// the window. What the reader changed here and has not saved (`dirty`) is kept.
+//
 // A classic script (magpie's page bridge does not load modules), so no
 // top-level await: everything runs inside an async function.
 (async () => {
@@ -19,13 +24,20 @@
     }
     const pid = provider.id
 
-    let opts = (await magpie.options.get()) || {}
-    let sched = opts.schedules?.[pid] || { enabled: false, times: [] }
-    if (!Array.isArray(sched.times)) sched.times = []
-    let dirty = false
-
     const root = document.querySelector(".fmk")
     const timesBox = $("times")
+
+    let opts = (await magpie.options.get()) || {}
+    let sched = readSched()
+    let dirty = false
+    let inited = false
+
+    function readSched() {
+      const s = opts?.schedules?.[pid]
+      const out = { enabled: !!s?.enabled, times: Array.isArray(s?.times) ? s.times.slice() : [] }
+      return out
+    }
+    const sameTimes = (a, b) => a.length === b.length && a.every((x, i) => x === b[i])
 
     const setDirty = (v) => {
       dirty = v
@@ -41,6 +53,10 @@
         input.type = "time"
         input.value = sched.times[i]
         input.onchange = () => {
+          sched.times[i] = input.value
+          setDirty(true)
+        }
+        input.oninput = () => {
           sched.times[i] = input.value
           setDirty(true)
         }
@@ -64,6 +80,28 @@
       if (root) root.classList.toggle("disabled", !sched.enabled)
       renderTimes()
       setDirty(false)
+      inited = true
+    }
+
+    // Read what magpie now holds for this provider. A save from the page (or
+    // from another window) shows up here too. Changes the reader has made and
+    // not saved win until they are saved or the panel is reopened.
+    const refresh = async () => {
+      try {
+        let fresh = null
+        try {
+          fresh = await magpie.options.get()
+        } catch {}
+        if (!fresh || typeof fresh !== "object" || Array.isArray(fresh)) return
+        opts = fresh
+        const next = readSched()
+        if (dirty) return
+        if (inited && next.enabled === sched.enabled && sameTimes(next.times, sched.times)) return
+        sched = next
+        render()
+      } catch (e) {
+        $("saved").textContent = "同步失败：" + (e?.message ?? e)
+      }
     }
 
     $("on").onchange = () => {
@@ -81,7 +119,7 @@
     $("save").onclick = async () => {
       $("saved").textContent = "正在保存…"
       const t = sched.times
-        .map((x) => x?.trim())
+        .map((x) => (typeof x === "string" ? x.trim() : ""))
         .filter((x) => /^\d{2}:\d{2}$/.test(x))
       const seen = []
       for (const x of t) if (!seen.includes(x)) seen.push(x)
@@ -99,8 +137,7 @@
         else schedules[pid] = entry
         opts = { ...base, schedules }
         opts = (await magpie.options.set(opts)) || opts
-        sched = opts.schedules?.[pid] || { enabled: false, times: [] }
-        if (!Array.isArray(sched.times)) sched.times = []
+        sched = readSched()
         render()
         $("saved").textContent = "已保存"
       } catch (e) {
@@ -109,6 +146,31 @@
     }
 
     render()
+
+    // the reader comes back to this panel or to the window: read the options
+    // again (the plugin's page may have saved in the meantime)
+    try {
+      magpie.onVisibility?.((visible) => {
+        if (visible) void refresh()
+      })
+    } catch {}
+    try {
+      if (typeof window !== "undefined") {
+        window.addEventListener?.("focus", () => void refresh())
+      }
+    } catch {}
+    try {
+      document.addEventListener?.("visibilitychange", () => {
+        if (!document.hidden) void refresh()
+      })
+    } catch {}
+    try {
+      setInterval(() => {
+        if (magpie.visible === false) return
+        if (typeof document !== "undefined" && document.hidden) return
+        void refresh()
+      }, 3000)
+    } catch {}
   } catch (e) {
     const saved = $("saved")
     if (saved) saved.textContent = "加载失败：" + (e?.message ?? e)

@@ -1,6 +1,6 @@
 {
   "name": "magpie-free-models-keeper",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "magpie plugin: on each provider's own schedule, press its buttons for it — fetch the model list, keep the free ones (Free only), test them (Test models), and save those that answer as its picks (Working only). Runs magpie's own commands; no keys. A panel in every provider's editor and a page set the schedule.",
   "type": "module",
   "main": "./index.mjs",

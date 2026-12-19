@@ -1,8 +1,8 @@
 // A very small DOM for the plugin's page and panel scripts: just what they
 // use (getElementById, createElement, append, className/classList,
-// textContent, input value/checked and event handlers). It is not a browser;
-// it exists so the scripts can be run here to catch a thrown error and to
-// see what they would save.
+// textContent, input value/checked and event handlers, addEventListener). It is
+// not a browser; it exists so the scripts can be run here to catch a thrown
+// error and to see what they would save.
 
 export const makeDom = (ids = [], classes = {}, roots = []) => {
   const byId = new Map()
@@ -14,14 +14,28 @@ export const makeDom = (ids = [], classes = {}, roots = []) => {
       children: [],
       parent: null,
       _cls: "",
-      textContent: "",
+      _text: "",
       value: "",
       checked: false,
       type: "",
       title: "",
+      hidden: false,
       onclick: null,
       onchange: null,
+      oninput: null,
     }
+    // textContent = "" empties the element (the scripts draw by clearing and
+    // appending again); any other value is the text and drops the children
+    Object.defineProperty(e, "textContent", {
+      get() {
+        return e._text
+      },
+      set(v) {
+        e._text = String(v ?? "")
+        if (e._text === "") e.children = []
+        else e.children = []
+      },
+    })
     Object.defineProperty(e, "className", {
       get() {
         return e._cls
@@ -55,13 +69,38 @@ export const makeDom = (ids = [], classes = {}, roots = []) => {
     e.append = (...kids) => {
       for (const k of kids) {
         if (typeof k === "string") {
-          e.textContent += k
+          e._text += k
           continue
         }
         k.parent = e
         e.children.push(k)
         if (k.id) byId.set(k.id, k)
       }
+    }
+    e.replaceChildren = (...kids) => {
+      e.children = []
+      e._text = ""
+      e.append(...kids)
+    }
+    e.remove = () => {
+      if (!e.parent) return
+      const i = e.parent.children.indexOf(e)
+      if (i >= 0) e.parent.children.splice(i, 1)
+      e.parent = null
+    }
+    // listeners: the scripts only add them; nothing dispatches them here
+    e._listeners = new Map()
+    e.addEventListener = (name, fn) => {
+      if (!e._listeners.has(name)) e._listeners.set(name, [])
+      e._listeners.get(name).push(fn)
+    }
+    e.removeEventListener = (name, fn) => {
+      const l = e._listeners.get(name) || []
+      const i = l.indexOf(fn)
+      if (i >= 0) l.splice(i, 1)
+    }
+    e.dispatch = (name, ev = {}) => {
+      for (const fn of e._listeners.get(name) || []) fn(ev)
     }
     all.push(e)
     return e
@@ -85,6 +124,7 @@ export const makeDom = (ids = [], classes = {}, roots = []) => {
   }
 
   const document = {
+    hidden: false,
     getElementById: (id) => byId.get(id) || null,
     createElement: (tag) => {
       const e = el(tag)
@@ -100,9 +140,38 @@ export const makeDom = (ids = [], classes = {}, roots = []) => {
       const cls = sel.slice(1)
       return all.filter((e) => e.classList.contains(cls))
     },
+    _listeners: new Map(),
+    addEventListener: (name, fn) => {
+      if (!document._listeners.has(name)) document._listeners.set(name, [])
+      document._listeners.get(name).push(fn)
+    },
+    removeEventListener: (name, fn) => {
+      const l = document._listeners.get(name) || []
+      const i = l.indexOf(fn)
+      if (i >= 0) l.splice(i, 1)
+    },
+    dispatch: (name, ev = {}) => {
+      for (const fn of document._listeners.get(name) || []) fn(ev)
+    },
   }
 
-  return { document, byId, all }
+  const window = {
+    _listeners: new Map(),
+    addEventListener: (name, fn) => {
+      if (!window._listeners.has(name)) window._listeners.set(name, [])
+      window._listeners.get(name).push(fn)
+    },
+    removeEventListener: (name, fn) => {
+      const l = window._listeners.get(name) || []
+      const i = l.indexOf(fn)
+      if (i >= 0) l.splice(i, 1)
+    },
+    dispatch: (name, ev = {}) => {
+      for (const fn of window._listeners.get(name) || []) fn(ev)
+    },
+  }
+
+  return { document, window, byId, all }
 }
 
 // findAll: every element under root whose class contains cls.

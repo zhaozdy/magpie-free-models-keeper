@@ -1,8 +1,8 @@
 // magpie-free-models-keeper —— 每天定时，替你在 magpie 里按一遍四个按钮：
 //
 //   1. 获取模型      magpie provider refresh <id>
-//   2. 仅免费        读 magpie 自己存的供应商列表文件（只读），按 magpie 的
-//                    「仅免费」规则筛出候选
+//   2. 仅免费        magpie provider models <id> free，然后 magpie models 读出
+//                    magpie 判定的免费模型（它自己的规则，插件不复刻）
 //   3. 测试模型      magpie provider test <id> <模型…>
 //   4. 只选可用+保存  magpie provider models <id> <通过的模型…>
 //
@@ -189,9 +189,8 @@ const mergeOptions = (o) => {
     retryDelayMs: asInt(o.retryDelayMs, 0, 600_000, DEFAULTS.retryDelayMs),
     tickMs: asInt(o.tickMs, 10_000, 3_600_000, DEFAULTS.tickMs),
     startDelayMs: asInt(o.startDelayMs, 0, 3_600_000, DEFAULTS.startDelayMs),
-    // 高级：覆盖 magpie 可执行文件和缓存目录（一般不用设）
+    // 高级：覆盖 magpie 可执行文件（一般不用设）
     magpieExe: trim(o.magpieExe),
-    cacheDir: trim(o.cacheDir),
   }
 }
 
@@ -203,50 +202,6 @@ const mergeOptions = (o) => {
 // process.env.MAGPIE_EXE（host.go 的 hostEnv："$MAGPIE_EXE tui-helper"）。
 // 选项里给了就用选项的；没有 MAGPIE_EXE 时退回到 PATH 上的 magpie。
 const magpieExe = (opts, env = process.env) => opts.magpieExe || trim(env?.MAGPIE_EXE) || "magpie"
-
-// cacheDir 是 magpie 的缓存目录：选项里给了就用，否则 XDG_CACHE_HOME/magpie，
-// 再否则 ~/.cache/magpie（appdir.Cache，去掉便携模式那种本插件看不到的）。
-const cacheDir = (opts, env = process.env) => {
-  if (opts.cacheDir) return opts.cacheDir
-  const xdg = trim(env?.XDG_CACHE_HOME)
-  if (xdg) return xdg.replace(/[\\/]+$/, "") + "/magpie"
-  const home = trim(env?.HOME) || trim(env?.USERPROFILE)
-  return (home ? home.replace(/[\\/]+$/, "") : "") + "/.cache/magpie"
-}
-
-// liveFile 是 magpie 存某个供应商拉取到的模型列表的文件
-// （catalog.LivePath：<缓存>/models/<id>.json —— appdir.JoinFile 是
-// filepath.Join(dir, name+ext)，不是子目录）。只读。
-const liveFile = (opts, id, env) => cacheDir(opts, env) + "/models/" + id + ".json"
-
-// isChatModel：这个列表项是不是一个能对话的模型。magpie 自己把画图的
-// （Draws）、拍视频的（Films）、做 embedding/rerank/语音的（Serves）模型
-// 留给各自的 API，不当作对话模型 —— 「测试模型」也只测对话模型。
-const isChatModel = (m) => !!m && typeof m.ID === "string" && m.ID !== "" && !m.Draws && !m.Films && !m.Serves && !m.Decides
-
-// zeroPrice：这个供应商对它的报价是 0（Price 各项都是 0）。
-const zeroPrice = (p) => {
-  if (!p || typeof p !== "object") return false
-  const nums = [p.input, p.output, p.cache_read, p.cache_write]
-  return nums.every((n) => typeof n === "number" && n === 0) && !(p.tiers && p.tiers.length > 0)
-}
-
-// isFreeModel：与 magpie 窗口里 FREE 徽章的判定（app.js 的 listsFree）一致：
-//   Free —— 套餐免费提供、不占额度（厂商的说法）
-//   标价 $0 —— 这个供应商自己的报价（Price 各项为 0）
-//   或 id 以 ":free" 结尾（OpenRouter 等厂商自己的叫法）
-// 只有这三种算；不从倍率自己推算 —— 和 magpie 一样保守。
-const isFreeModel = (m) => isChatModel(m) && (m.Free === true || zeroPrice(m.Price) || /:free$/i.test(m.ID))
-
-// freeIds 从列表文件的内容里取出免费模型的 id（保持列表的顺序）。
-const freeIds = (live) => {
-  const models = Array.isArray(live?.models) ? live.models : Array.isArray(live?.Models) ? live.Models : []
-  const out = []
-  for (const m of models) {
-    if (isFreeModel(m) && !out.includes(m.ID)) out.push(m.ID)
-  }
-  return out
-}
 
 // ---------------------------------------------------------------------------
 // 跑 magpie 命令
@@ -367,6 +322,22 @@ const chunk = (arr, n) => {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+// parseModelsOutput reads `magpie models`: one model a line as provider/model
+// (the "why others aren't" notes after a model are not part of its id).
+//   nvidia/minimaxai/minimax-m3.1-flash
+//   office/relay-a/claude-sonnet-5
+const parseModelsOutput = (text) => {
+  const out = []
+  for (const raw of stripAnsi(text).split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line) continue
+    // a line is "<provider>/<model>" then, maybe, spaces and a note
+    const m = /^(\S+?\/\S+?)(?:\s+.*)?$/.exec(line)
+    if (m && !out.includes(m[1])) out.push(m[1])
+  }
+  return out
+}
+
 // runOnce 对一个供应商跑完四步，返回一份报告。任何一步失败都抛 StepError，
 // 这时「什么都没保存」—— 供应商的挑选还是原来的样子。
 const runOnce = async ({ opts, id, fs, env = process.env, spawnImpl, onStep = () => {} }) => {
@@ -375,6 +346,10 @@ const runOnce = async ({ opts, id, fs, env = process.env, spawnImpl, onStep = ()
   // 靠它们找到配置目录和缓存目录，和你在终端里运行它是同一个环境。
   const run = (args) => runMagpie({ exe, args, timeoutMs: opts.commandTimeoutMs, spawnImpl, env })
   const report = { id, at: new Date().toISOString(), listed: 0, free: 0, tested: 0, ok: 0, failed: 0, kept: 0, saved: [], failedModels: [], note: "" }
+  const fail = (step, r, doing) => {
+    const why = (stripAnsi(r.stderr) || stripAnsi(r.stdout)).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 3).join(" ｜ ")
+    return new StepError(step, `${doing}失败：${why || `magpie 退出码 ${r.code}`}`, r.timedOut ? "timeout" : "failed")
+  }
 
   // ---- 1. 获取模型 -------------------------------------------------------
   onStep("获取模型")
@@ -382,64 +357,77 @@ const runOnce = async ({ opts, id, fs, env = process.env, spawnImpl, onStep = ()
   if (r1.notFound) throw new StepError("refresh", `找不到 magpie（${exe}）`, "no-magpie")
   if (r1.timedOut) throw new StepError("refresh", "获取模型超时", "timeout")
   const got = parseRefreshOutput(r1.stdout)
-  if (r1.code !== 0 || !got) {
-    const why = (stripAnsi(r1.stderr) || stripAnsi(r1.stdout)).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 3).join(" ｜ ")
-    throw new StepError("refresh", `获取模型失败：${why || `magpie 退出码 ${r1.code}`}`, "failed")
-  }
+  if (r1.code !== 0 || !got) throw fail("refresh", r1, "获取模型")
   report.listed = got.count
 
-  // ---- 2. 仅免费 ---------------------------------------------------------
-  onStep(`从 ${got.count} 个模型里筛出免费的`)
-  let live
-  try {
-    live = JSON.parse(fs.readFileSync(liveFile(opts, id, env), "utf8"))
-  } catch (e) {
-    throw new StepError("free", `读不到 magpie 存的模型列表（${liveFile(opts, id, env)}）：${e?.message ?? e}`, "no-list")
-  }
-  const candidates = freeIds(live)
+  // ---- 2. 仅免费（magpie 自己的判定）------------------------------------
+  // 哪些模型免费是 magpie 说了算的：它拿厂商的列表去对照 models.dev 的价格，
+  // 还有厂商自己的说法、":free" 后缀。插件不去复刻这套规则（复刻了也会和
+  // magpie 判得不一样），而是直接用 magpie 的「仅免费」：
+  //   a. 先记住供应商现在暴露了哪些模型（万一后面出错，恢复成这样）
+  //   b. provider models <id> free —— 切到「仅免费」，和编辑器里点那个选项一样
+  //   c. magpie models —— 读出 magpie 此时暴露的模型，就是它判定的免费集合
+  // 供应商原来的模式（仅所选 / 每系最新 / 供应商的列表）在第 4 步保存挑选时
+  // 就被替换了；中途出错则按 a 恢复。
+  onStep(`从 ${got.count} 个模型里筛出免费的（magpie 的「仅免费」）`)
+  const before = await run(["models"])
+  if (before.code !== 0) throw fail("free", before, "读取模型列表")
+  const prefix = id + "/"
+  const exposedBefore = parseModelsOutput(before.stdout).filter((x) => x.startsWith(prefix)).map((x) => x.slice(prefix.length))
+  const r2 = await run(["provider", "models", id, "free"])
+  if (r2.code !== 0) throw fail("free", r2, "切换到仅免费")
+  const free = await run(["models"])
+  if (free.code !== 0) throw fail("free", free, "读取免费模型")
+  const candidates = parseModelsOutput(free.stdout).filter((x) => x.startsWith(prefix)).map((x) => x.slice(prefix.length))
   report.free = candidates.length
-  if (candidates.length === 0) report.note = "列表里没有免费的模型"
+  if (candidates.length === 0) report.note = "magpie 判定这个供应商没有免费的模型"
 
   // ---- 3. 测试模型 -------------------------------------------------------
-  const failed = []
-  for (const batch of chunk(candidates, opts.testBatchSize)) {
-    onStep(`测试 ${batch.length} 个模型`)
-    const r3 = await run(["provider", "test", id, ...batch])
-    if (r3.timedOut) throw new StepError("test", "测试模型超时", "timeout")
-    // 退出码 1 只表示「有模型没应答」，是正常结果；别的才是出错
-    const parsed = parseTestOutput(r3.stdout)
-    const answered = parsed.ok.length + parsed.failed.length
-    if (r3.code !== 0 && r3.code !== 1) {
-      const why = (stripAnsi(r3.stderr) || stripAnsi(r3.stdout)).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 3).join(" ｜ ")
-      throw new StepError("test", `测试模型失败：${why || `magpie 退出码 ${r3.code}`}`, "failed")
+  // ---- 3. 测试模型，4. 只选可用并保存 --------------------------------------
+  // 从这里起供应商处于「仅免费」模式，所以任何一步出错都要先把它恢复成原来
+  // 暴露的那些模型，再把错误抛出去：插件不能让一个供应商停在半路上。
+  try {
+    const failed = []
+    for (const batch of chunk(candidates, opts.testBatchSize)) {
+      onStep(`测试 ${batch.length} 个模型`)
+      const r3 = await run(["provider", "test", id, ...batch])
+      // 退出码 1 只表示「有模型没应答」，是正常结果；别的才是出错
+      const parsed = parseTestOutput(r3.stdout)
+      const answered = parsed.ok.length + parsed.failed.length
+      if (r3.timedOut || (r3.code !== 0 && r3.code !== 1)) throw fail("test", r3, "测试模型")
+      if (answered === 0 && batch.length > 0) throw new StepError("test", "测试模型失败：magpie 没有输出任何结果", "no-output")
+      // 解析不出来的一律当作没应答：宁可不选，也不把没验证过的放进去
+      for (const id2 of batch) {
+        if (parsed.ok.includes(id2) || parsed.failed.some((x) => x.model === id2)) continue
+        parsed.failed.push({ model: id2, status: 0, error: "没有结果" })
+      }
+      report.tested += batch.length
+      report.ok += parsed.ok.length
+      failed.push(...parsed.failed.filter((x) => batch.includes(x.model)))
     }
-    if (answered === 0 && batch.length > 0) throw new StepError("test", "测试模型失败：magpie 没有输出任何结果", "no-output")
-    // 解析不出来的一律当作没应答：宁可不选，也不把没验证过的放进去
-    for (const id2 of batch) {
-      if (parsed.ok.includes(id2) || parsed.failed.some((x) => x.model === id2)) continue
-      parsed.failed.push({ model: id2, status: 0, error: "没有结果" })
-    }
-    report.tested += batch.length
-    report.ok += parsed.ok.length
-    failed.push(...parsed.failed.filter((x) => batch.includes(x.model)))
-  }
-  report.failed = failed.length
-  report.failedModels = failed
+    report.failed = failed.length
+    report.failedModels = failed
 
-  // ---- 4. 只选可用，保存 -------------------------------------------------
-  const picks = workingPicks(candidates, failed)
-  report.kept = picks.length
-  if (picks.length === 0 && candidates.length > 0) report.note = "所有免费模型都没通过测试，照实保存空列表"
-  onStep(`保存 ${picks.length} 个可用的模型`)
-  // 一个都没通过时用 none（Select none）：空的挑选列表在 magpie 里意思是
-  // 「用供应商的列表」，会把所有模型都放出来。
-  const r4 = await run(["provider", "models", id, ...(picks.length > 0 ? picks : ["none"])])
-  if (r4.code !== 0) {
-    const why = (stripAnsi(r4.stderr) || stripAnsi(r4.stdout)).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 3).join(" ｜ ")
-    throw new StepError("save", `保存失败：${why || `magpie 退出码 ${r4.code}`}`, "failed")
+    const picks = workingPicks(candidates, failed)
+    report.kept = picks.length
+    if (picks.length === 0 && candidates.length > 0) report.note = "所有免费模型都没通过测试，照实保存空列表"
+    onStep(`保存 ${picks.length} 个可用的模型`)
+    // 一个都没通过时用 none（Select none）：空的挑选列表在 magpie 里意思是
+    // 「用供应商的列表」，会把所有模型都放出来。
+    const r4 = await run(["provider", "models", id, ...(picks.length > 0 ? picks : ["none"])])
+    if (r4.code !== 0) throw fail("save", r4, "保存")
+    report.saved = picks
+    return report
+  } catch (e) {
+    // 回到原来的样子。恢复失败也只能记下来：日志里两行都说清楚。
+    const back = await run(["provider", "models", id, ...(exposedBefore.length > 0 ? exposedBefore : ["all"])])
+    if (back.code !== 0) {
+      e.message += `；恢复原来的挑选也失败了（magpie 退出码 ${back.code}）：请在编辑器里打开 ${id} 检查它的模型`
+    } else {
+      e.message += `；${id} 的挑选已恢复成运行前的 ${exposedBefore.length} 个`
+    }
+    throw e
   }
-  report.saved = picks
-  return report
 }
 
 // withRetries 对 fn 最多重试 opts.maxRetries 次。「找不到 magpie」这种重试
@@ -451,7 +439,7 @@ const withRetries = async (fn, opts) => {
       return await fn(attempt)
     } catch (e) {
       last = e
-      const fatal = e?.code === "no-magpie" || e?.code === "no-list"
+      const fatal = e?.code === "no-magpie"
       if (fatal || attempt >= opts.maxRetries) throw e
       await sleep(opts.retryDelayMs)
     }
@@ -754,13 +742,9 @@ export const _internal = {
   timezoneOf,
   wall,
   magpieExe,
-  cacheDir,
-  liveFile,
-  isFreeModel,
-  freeIds,
-  zeroPrice,
   parseTestOutput,
   parseRefreshOutput,
+  parseModelsOutput,
   runMagpie,
   workingPicks,
   chunk,

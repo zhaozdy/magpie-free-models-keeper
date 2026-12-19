@@ -1,11 +1,24 @@
 {
   "name": "magpie-free-models-keeper",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "magpie plugin: on each provider's own schedule, press its buttons for it — fetch the model list, keep the free ones (Free only), test them (Test models), and save those that answer as its picks (Working only). Runs magpie's own commands; no keys. A panel in every provider's editor and a page set the schedule.",
   "type": "module",
   "main": "./index.mjs",
-  "files": ["index.mjs", "README.md", "LICENSE", "ui", "page"],
-  "keywords": ["magpie", "magpie-plugin", "opencode", "opencode-plugin", "free-models", "provider"],
+  "files": [
+    "index.mjs",
+    "README.md",
+    "LICENSE",
+    "ui",
+    "page"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "opencode",
+    "opencode-plugin",
+    "free-models",
+    "provider"
+  ],
   "license": "MIT",
   "scripts": {
     "test": "node --test index.test.mjs host.test.mjs"
@@ -24,19 +37,30 @@
         "slot": "provider",
         "file": "ui/provider.html",
         "title": "自动更新",
-        "titles": { "en": "Auto update" }
+        "titles": {
+          "en": "Auto update"
+        }
       }
     ],
     "page": {
       "title": "Free models keeper",
       "file": "page/index.html",
-      "titles": { "zh": "免费模型自动更新" }
+      "titles": {
+        "zh": "免费模型自动更新"
+      }
     },
-    "permissions": ["providers:list"],
+    "permissions": [
+      "providers:list"
+    ],
     "options": {
       "enabled": true,
       "schedules": {
-        "nvidia": { "enabled": true, "times": ["04:00"] }
+        "nvidia": {
+          "enabled": true,
+          "times": [
+            "04:00"
+          ]
+        }
       },
       "timezone": "Asia/Shanghai"
     }

@@ -114,16 +114,13 @@ after(() => fs.rmSync(work, { recursive: true, force: true }))
 //   patchClient   source run in the child before the plugin is called
 async function runHost({ options, behaviour = {}, closeAfterMs = 1500, patchClient = "" }) {
   const dir = fs.mkdtempSync(path.join(work, "run-"))
-  const cache = path.join(dir, "cache")
   const config = path.join(dir, "config")
   const json = (file, v) => fs.writeFileSync(file, JSON.stringify(v))
-  // what magpie keeps: the provider's fetched list (catalog.LivePath)
-  fs.mkdirSync(path.join(cache, "magpie", "models"), { recursive: true })
-  json(path.join(cache, "magpie", "models", "relay.json"), { fetched: new Date().toISOString(), base: "https://relay.example/v1", models: [{ ID: "a:free" }, { ID: "b:free" }] })
-  // what the fake magpie reads
+  // what the fake magpie reads: its models, which magpie judges free, the picks
+  json(path.join(dir, "all.json"), ["a:free", "b:free", "paid-1"])
+  json(path.join(dir, "free.json"), ["a:free", "b:free"])
   json(path.join(dir, "behaviour.json"), behaviour)
-  json(path.join(dir, "failing.json"), ["b:free"])
-  json(path.join(dir, "picks.json"), { picks: ["old-pick"] })
+  json(path.join(dir, "picks.json"), { mode: "picks", picks: ["old-pick"] })
 
   const script = path.join(dir, "host.mjs")
   fs.writeFileSync(
@@ -154,8 +151,6 @@ rl.on("close", () => { out({ event: "stdin-closed" }); setTimeout(() => process.
       // what the host hands a plugin: the gateway's address, its own executable
       MAGPIE_ADDR: "127.0.0.1:1",
       MAGPIE_EXE: process.execPath,
-      // and the environment magpie finds its folders by
-      XDG_CACHE_HOME: cache,
       // the shim's: where the fake magpie's folder is
       FMK_DIR: dir,
     },
@@ -219,8 +214,9 @@ test("unconfigured in a host: it says what it needs and stays quiet", async () =
 })
 
 test("a run in a host: refresh, test, models — each a real child process — and the picks are saved", async () => {
-  const r = await runHost({ options: withMagpie(), closeAfterMs: 8000 })
-  assert.ok(logs(r).some((e) => /完成 —— 列表 2 · 免费 2 · 测了 2 · 可用 1 · 没应答 1 · 保存 1 个/.test(e.message)), logs(r).map((l) => l.message).join("\n"))
+  // six commands through a .cmd shim, each a shell and a node: give it time
+  const r = await runHost({ options: withMagpie(), behaviour: { failModels: ["b:free"] }, closeAfterMs: 15_000 })
+  assert.ok(logs(r).some((e) => /完成 —— 列表 3 · 免费 2 · 测了 2 · 可用 1 · 没应答 1 · 保存 1 个/.test(e.message)), logs(r).map((l) => l.message).join("\n"))
   assert.deepEqual(r.picks, ["a:free"], "b:free did not answer, so it is not picked")
   assert.ok(r.state?.done && Object.keys(r.state.done).length > 0, "it remembered the slot it ran")
   assert.equal(r.code, 0, `code ${r.code}`)

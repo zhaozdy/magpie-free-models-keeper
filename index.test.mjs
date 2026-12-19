@@ -2,8 +2,8 @@
 //
 // The four steps go through a real child process: a fake `magpie`
 // (test/fake-magpie.mjs) whose output has the format of the real command
-// line's (internal/cli/providers_cli.go). The model list it "fetched" is a
-// file with the shape magpie keeps (internal/catalog/live.go).
+// line's (internal/cli providers_cli.go). Which models are free is magpie's
+// own judgement in the real world; the fake takes it from the test.
 import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
 import { spawn } from "node:child_process"
@@ -29,31 +29,26 @@ test("the module exports only default {server} and _internal (no stray plugin fu
 })
 
 // ---- a fake magpie -----------------------------------------------------------
+//
+// The real magpie judges which models are free; the fake takes that list from
+// free.json. `magpie models` prints what the provider exposes now.
 
-// a model as magpie keeps it in the fetched list (catalog.Model's JSON)
-const m = (ID, more = {}) => ({ ID, Name: ID, ...more })
-const paid = (n = 1) => ({ input: n, output: n, cache_read: 0, cache_write: 0 })
-
-// fakeMagpie stands up a folder the fake `magpie` reads its behaviour from,
-// and gives a test what it needs to drive the plugin:
-//   env        what a host hands the plugin (MAGPIE_EXE, XDG_CACHE_HOME…)
-//   spawnImpl  runs the fake with the options the plugin gave
-//   calls()    every command the plugin ran
-//   picks()    the provider's picks as "saved"
-//   setState() how the fake misbehaves ({ down, hang, testError, saveError, silent, unknown })
-function fakeMagpie({ live = { fetched: new Date().toISOString(), base: "https://relay.example/v1", models: [] }, failing = [] } = {}) {
+// fakeMagpie stands up a folder the fake `magpie` (test/fake-magpie.mjs) reads
+// its behaviour from, and gives a test what it needs to drive the plugin:
+//   env         what a host hands the plugin (MAGPIE_EXE, XDG_CACHE_HOME…)
+//   spawnImpl   runs the fake with the options the plugin gave
+//   calls()     every command the plugin ran
+//   state()     the provider as "saved": { mode: free | picks | all | none, picks }
+//   setState()  how the fake misbehaves ({ down, hang, testError, saveError, silent, failModels, unknown })
+function fakeMagpie({ all = ["a:free", "b:free", "paid-1"], free = ["a:free", "b:free"], picks = ["old-pick"] } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fmk-"))
-  // magpie keeps a provider's fetched list at <XDG_CACHE_HOME>/magpie/models/<id>.json
-  const cache = path.join(dir, "cache")
-  const liveAt = path.join(cache, "magpie", "models", "relay.json")
   const at = (name) => path.join(dir, name)
   const json = (name, v) => fs.writeFileSync(at(name), JSON.stringify(v))
-  fs.mkdirSync(path.dirname(liveAt), { recursive: true })
-  fs.writeFileSync(liveAt, JSON.stringify(live))
+  json("all.json", all)
+  json("free.json", free)
+  json("picks.json", { mode: "picks", picks })
   json("behaviour.json", {})
-  json("failing.json", failing)
-  json("picks.json", { picks: ["old-pick"] })
-  const env = { ...process.env, XDG_CACHE_HOME: cache, MAGPIE_EXE: "magpie-from-host", FMK_INHERITED: "yes" }
+  const env = { ...process.env, MAGPIE_EXE: "magpie-from-host", FMK_INHERITED: "yes" }
   // runs the fake with the options the plugin gave (stdio, env), as Bun.spawn /
   // child_process.spawn would run the real magpie
   const spawnImpl = (_exe, args, o) => spawn(process.execPath, [FAKE, dir, ...args], o)
@@ -66,41 +61,16 @@ function fakeMagpie({ live = { fetched: new Date().toISOString(), base: "https:/
       fs.existsSync(at("calls.jsonl"))
         ? fs.readFileSync(at("calls.jsonl"), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l))
         : [],
-    picks: () => JSON.parse(fs.readFileSync(at("picks.json"), "utf8")).picks,
+    state: () => JSON.parse(fs.readFileSync(at("picks.json"), "utf8")),
     setState: (patch) => {
       behaviour = { ...behaviour, ...patch }
       json("behaviour.json", behaviour)
     },
-    setLive: (v) => fs.writeFileSync(liveAt, JSON.stringify(v)),
-    removeLive: () => fs.rmSync(liveAt, { force: true }),
     cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
   }
 }
 
 const opts = (more = {}) => K.mergeOptions({ providers: ["relay"], maxRetries: 0, retryDelayMs: 0, commandTimeoutMs: 8_000, ...more })
-
-// ---- the Free only rule ----------------------------------------------------
-
-test("isFreeModel: the vendor's word, a $0 price on this provider, or an id ending in :free", () => {
-  assert.equal(K.isFreeModel(m("a", { Free: true })), true, "Free")
-  assert.equal(K.isFreeModel(m("b", { Price: paid(0) })), true, "priced at 0")
-  assert.equal(K.isFreeModel(m("c:free")), true, "id ends in :free")
-  assert.equal(K.isFreeModel(m("vendor/D:FREE")), true, "case does not matter")
-  assert.equal(K.isFreeModel(m("paid", { Price: paid(3) })), false)
-  assert.equal(K.isFreeModel(m("unpriced")), false, "a model nothing prices is not free")
-  assert.equal(K.isFreeModel(m("freedom-7b")), false, "free inside a name is not :free")
-  assert.equal(K.isFreeModel(m("x", { Rate: 0 })), false, "a rate of 0 is not free")
-  assert.equal(K.isFreeModel(m("img", { Free: true, Draws: true })), false, "an image model is not a chat model")
-  assert.equal(K.isFreeModel(m("emb", { Free: true, Serves: "embedding" })), false)
-  assert.equal(K.isFreeModel(null), false)
-})
-
-test("freeIds keeps the list's order and each id once", () => {
-  const live = { models: [m("a:free"), m("paid"), m("b", { Free: true }), m("a:free"), m("c", { Price: paid(0) })] }
-  assert.deepEqual(K.freeIds(live), ["a:free", "b", "c"])
-  assert.deepEqual(K.freeIds({}), [])
-  assert.deepEqual(K.freeIds(null), [])
-})
 
 // ---- parsing the command line's output ---------------------------------------
 
@@ -108,7 +78,7 @@ test("parseTestOutput reads ✓ and ✗ lines as the command line prints them", 
   const text = [
     "  ✓ openai     410 ms · qwen/qwen3.8-27b:free",
     "  ✗ openai     deepseek/deepseek-v4:free · 503 · no available channel",
-    "  ✗ anthropic  kimi-k3 · model not found",
+    "  ✗ chat       minimaxai/minimax-m3.1-flash · no answer in 20s",
     "  ✓ responses  1,204 ms · gpt-6",
     "",
     "  ✗ openai     x · 401 · Invalid API key · and more",
@@ -117,7 +87,7 @@ test("parseTestOutput reads ✓ and ✗ lines as the command line prints them", 
   assert.deepEqual(r.ok, ["qwen/qwen3.8-27b:free", "gpt-6"])
   assert.deepEqual(r.failed, [
     { model: "deepseek/deepseek-v4:free", status: 503, error: "no available channel" },
-    { model: "kimi-k3", status: 0, error: "model not found" },
+    { model: "minimaxai/minimax-m3.1-flash", status: 0, error: "no answer in 20s" },
     { model: "x", status: 401, error: "Invalid API key · and more" },
   ])
 })
@@ -137,63 +107,89 @@ test("parseRefreshOutput reads the count and the host off the first line", () =>
   assert.equal(K.parseRefreshOutput(""), null)
 })
 
+test("parseModelsOutput reads provider/model a line, with any note after it", () => {
+  const text = ["nvidia/minimaxai/minimax-m3.1-flash", "nvidia/qwen/qwen4-35b-a3b   Qwen4 35B-A3B", "office/relay-a/claude-sonnet-5", "cline/foo", "", "  nvidia/a  "].join("\n")
+  assert.deepEqual(K.parseModelsOutput(text), ["nvidia/minimaxai/minimax-m3.1-flash", "nvidia/qwen/qwen4-35b-a3b", "office/relay-a/claude-sonnet-5", "cline/foo", "nvidia/a"])
+  assert.deepEqual(K.parseModelsOutput(""), [])
+})
+
 // ---- the four steps, through a real child process ----------------------------
 
-test("the four steps: refresh, keep the free ones, test them, save those that answered", async () => {
-  const live = {
-    fetched: new Date().toISOString(),
-    base: "https://relay.example/v1",
-    models: [
-      m("qwen/qwen3.8-27b:free"),
-      m("openai/gpt-6", { Price: paid(3) }), // paid: never tested, never saved
-      m("deepseek/deepseek-v4:free"),
-      m("plan/given", { Free: true }),
-      m("zero/priced-nothing", { Price: paid(0) }),
-      m("paid-model-1", { Price: paid(1) }),
-    ],
-  }
-  const f = fakeMagpie({ live, failing: ["deepseek/deepseek-v4:free"] })
+test("the four steps: refresh, Free only (magpie's), test them, save those that answered", async () => {
+  const f = fakeMagpie({ all: ["a:free", "b:free", "c:free", "paid-1", "paid-2"], free: ["a:free", "b:free", "c:free"], picks: ["old-pick"] })
   try {
     const steps = []
     const report = await K.runOnce({ opts: opts(), id: "relay", fs, env: f.env, spawnImpl: f.spawnImpl, onStep: (s) => steps.push(s) })
+    const cmds = f.calls().map((c) => c.args)
     // 1. refresh: the command behind the editor's Fetch models button
-    assert.deepEqual(f.calls()[0].args, ["provider", "refresh", "relay"])
-    assert.equal(report.listed, 6)
-    // 2. Free only: the four free models, and only those, are the candidates
-    assert.equal(report.free, 4)
-    // 3. Test models: each candidate gets one tiny request, sent by magpie itself
-    assert.deepEqual(f.calls()[1].args, ["provider", "test", "relay", "qwen/qwen3.8-27b:free", "deepseek/deepseek-v4:free", "plan/given", "zero/priced-nothing"])
-    assert.equal(report.tested, 4)
+    assert.deepEqual(cmds[0], ["provider", "refresh", "relay"])
+    assert.equal(report.listed, 5)
+    // 2. Free only is magpie's own: remember what is exposed, switch to Free
+    //    only, and read back what magpie exposes then — the paid models are
+    //    never candidates
+    assert.deepEqual(cmds[1], ["models"], "what the provider exposes now, to restore on trouble")
+    assert.deepEqual(cmds[2], ["provider", "models", "relay", "free"], "the editor's Free only")
+    assert.deepEqual(cmds[3], ["models"], "what magpie exposes under Free only")
+    assert.equal(report.free, 3)
+    // 3. Test models: each free one gets one tiny request, sent by magpie itself
+    assert.deepEqual(cmds[4], ["provider", "test", "relay", "a:free", "b:free", "c:free"])
+    assert.equal(report.tested, 3)
     assert.equal(report.ok, 3)
-    assert.equal(report.failed, 1)
-    assert.equal(report.failedModels[0].status, 503)
     // 4. Working only + Save: the picks are the candidates that answered
-    assert.deepEqual(f.calls()[2].args, ["provider", "models", "relay", "qwen/qwen3.8-27b:free", "plan/given", "zero/priced-nothing"])
-    assert.deepEqual(f.picks(), ["qwen/qwen3.8-27b:free", "plan/given", "zero/priced-nothing"])
+    assert.deepEqual(cmds[5], ["provider", "models", "relay", "a:free", "b:free", "c:free"])
+    assert.deepEqual(f.state(), { mode: "picks", picks: ["a:free", "b:free", "c:free"] })
     assert.equal(report.kept, 3)
-    assert.deepEqual(steps, ["获取模型", "从 6 个模型里筛出免费的", "测试 4 个模型", "保存 3 个可用的模型"])
+    assert.deepEqual(steps.map((s) => s.replace(/\d+/g, "N")), ["获取模型", "从 N 个模型里筛出免费的（magpie 的「仅免费」）", "测试 N 个模型", "保存 N 个可用的模型"])
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("a free model that doesn't answer its test is not picked", async () => {
+  const f = fakeMagpie({ free: ["a:free", "b:free", "c:free"] })
+  try {
+    f.setState({ failModels: ["b:free"] })
+    const report = await K.runOnce({ opts: opts(), id: "relay", fs, env: f.env, spawnImpl: f.spawnImpl })
+    assert.equal(report.ok, 2)
+    assert.equal(report.failed, 1)
+    assert.deepEqual(report.failedModels, [{ model: "b:free", status: 0, error: "no answer in 20s" }])
+    assert.deepEqual(f.calls().at(-1).args, ["provider", "models", "relay", "a:free", "c:free"])
+    assert.deepEqual(f.state().picks, ["a:free", "c:free"])
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("only this provider's models are candidates: another provider's are left alone", async () => {
+  // `magpie models` lists every provider's; a model of another's that happens to
+  // end the same way is not this provider's
+  const f = fakeMagpie({ all: ["a:free", "b:free"], free: ["a:free", "b:free"] })
+  try {
+    const report = await K.runOnce({ opts: opts(), id: "relay", fs, env: f.env, spawnImpl: f.spawnImpl })
+    assert.deepEqual(report.saved, ["a:free", "b:free"])
+    for (const c of f.calls().filter((c) => c.args[1] === "test" || (c.args[1] === "models" && c.args.length > 3))) {
+      for (const m of c.args.slice(3)) assert.ok(!m.includes("/"), `${m} carries a provider name`)
+    }
   } finally {
     f.cleanup()
   }
 })
 
 test("every command is asked with NO_COLOR, and inherits the host's environment", async () => {
-  const f = fakeMagpie({ live: { models: [m("a:free")] } })
+  const f = fakeMagpie()
   try {
     await K.runOnce({ opts: opts(), id: "relay", fs, env: f.env, spawnImpl: f.spawnImpl })
     for (const c of f.calls()) {
       assert.equal(c.color, "1", "NO_COLOR=1: plain text to parse")
       assert.equal(c.inherited, "yes", "the environment magpie runs with is passed on")
     }
-    // the list is read from where magpie keeps it: <XDG_CACHE_HOME>/magpie/models/<id>.json
-    assert.equal(K.liveFile(opts(), "relay", { XDG_CACHE_HOME: "/x" }), "/x/magpie/models/relay.json")
   } finally {
     f.cleanup()
   }
 })
 
-test("no free model in the list: nothing is tested, and Select none is saved", async () => {
-  const f = fakeMagpie({ live: { models: [m("gpt-5", { Price: paid(1) }), m("gpt-5-mini", { Price: paid(1) })] } })
+test("magpie judges no model free: nothing is tested, and Select none is saved", async () => {
+  const f = fakeMagpie({ all: ["paid-1", "paid-2"], free: [], picks: ["paid-1"] })
   try {
     const report = await K.runOnce({ opts: opts(), id: "relay", fs, env: f.env, spawnImpl: f.spawnImpl })
     assert.equal(report.free, 0)
@@ -201,21 +197,22 @@ test("no free model in the list: nothing is tested, and Select none is saved", a
     assert.equal(f.calls().filter((c) => c.args[1] === "test").length, 0, "nothing to test")
     // an empty models list alone would mean "serve the vendor's list": none says none
     assert.deepEqual(f.calls().at(-1).args, ["provider", "models", "relay", "none"])
-    assert.deepEqual(f.picks(), [])
+    assert.deepEqual(f.state(), { mode: "none", picks: [] })
     assert.match(report.note, /没有免费/)
   } finally {
     f.cleanup()
   }
 })
 
-test("every free model fails: as told, Select none is saved", async () => {
-  const f = fakeMagpie({ live: { models: [m("a:free"), m("b:free"), m("paid", { Price: paid(1) })] }, failing: ["a:free", "b:free"] })
+test("every free model fails its test: as told, Select none is saved", async () => {
+  const f = fakeMagpie({ free: ["a:free", "b:free"] })
   try {
+    f.setState({ failModels: ["a:free", "b:free"] })
     const report = await K.runOnce({ opts: opts(), id: "relay", fs, env: f.env, spawnImpl: f.spawnImpl })
     assert.equal(report.tested, 2)
     assert.equal(report.failed, 2)
     assert.deepEqual(f.calls().at(-1).args, ["provider", "models", "relay", "none"])
-    assert.deepEqual(f.picks(), [])
+    assert.deepEqual(f.state().picks, [])
     assert.match(report.note, /照实保存空列表/)
   } finally {
     f.cleanup()
@@ -224,9 +221,9 @@ test("every free model fails: as told, Select none is saved", async () => {
 
 test("many free models are tested in batches, and the picks are still one list", async () => {
   const ids = Array.from({ length: 30 }, (_, i) => `vendor/free-model-${i + 1}:free`)
-  const failing = ids.filter((_, i) => i % 5 === 0) // every 5th fails
-  const f = fakeMagpie({ live: { models: ids.map((id) => m(id)) }, failing })
+  const f = fakeMagpie({ all: ids, free: ids })
   try {
+    f.setState({ failModels: ids.filter((_, i) => i % 5 === 0) }) // every 5th fails
     const report = await K.runOnce({ opts: opts({ testBatchSize: 10 }), id: "relay", fs, env: f.env, spawnImpl: f.spawnImpl })
     const tests = f.calls().filter((c) => c.args[1] === "test")
     assert.deepEqual(
@@ -236,24 +233,20 @@ test("many free models are tested in batches, and the picks are still one list",
     assert.equal(report.tested, 30)
     assert.equal(report.ok, 24)
     // every free model that answered is kept, past the 24 magpie serves by default
-    assert.equal(f.picks().length, 24)
-    assert.ok(!f.picks().includes(ids[0]))
-    assert.equal(f.calls().at(-1).args.length - 3, 24)
+    assert.equal(f.state().picks.length, 24)
+    assert.ok(!f.state().picks.includes(ids[0]))
   } finally {
     f.cleanup()
   }
 })
 
 test("a model whose test line never came is not picked: untested is not verified", async () => {
-  // magpie printed a line for a and b but none for c (it was cut off before c's
-  // turn): c is not known to answer, so it is not picked
-  const f = fakeMagpie({ live: { models: [m("a:free"), m("b:free"), m("c:free")] }, failing: ["b:free"] })
+  const f = fakeMagpie({ free: ["a:free", "b:free", "c:free"] })
   try {
-    f.setState({ silent: ["c:free"] })
+    f.setState({ failModels: ["b:free"], silent: ["c:free"] })
     const report = await K.runOnce({ opts: opts(), id: "relay", fs, env: f.env, spawnImpl: f.spawnImpl })
     assert.equal(report.ok, 1)
     assert.deepEqual(report.saved, ["a:free"])
-    assert.deepEqual(f.picks(), ["a:free"])
     assert.deepEqual(report.failedModels.map((x) => x.model).sort(), ["b:free", "c:free"])
     assert.equal(report.failed, 2, "counted once each")
   } finally {
@@ -261,10 +254,10 @@ test("a model whose test line never came is not picked: untested is not verified
   }
 })
 
-// ---- when a step fails, nothing is saved ------------------------------------
+// ---- when a step fails, the provider is left as it was ------------------------
 
-test("refresh fails: nothing is tested or saved, and the picks stay as they were", async () => {
-  const f = fakeMagpie({ live: { models: [m("a:free")] } })
+test("refresh fails: nothing else runs, and the picks stay as they were", async () => {
+  const f = fakeMagpie()
   try {
     f.setState({ down: true })
     await assert.rejects(K.runOnce({ opts: opts(), id: "relay", fs, env: f.env, spawnImpl: f.spawnImpl }), (e) => {
@@ -274,40 +267,86 @@ test("refresh fails: nothing is tested or saved, and the picks stay as they were
       return true
     })
     assert.equal(f.calls().length, 1, "it stopped at the first step")
-    assert.deepEqual(f.picks(), ["old-pick"], "the provider keeps its picks")
+    assert.deepEqual(f.state(), { mode: "picks", picks: ["old-pick"] })
   } finally {
     f.cleanup()
   }
 })
 
-test("tests can't run: nothing is saved", async () => {
-  const f = fakeMagpie({ live: { models: [m("a:free")] } })
+test("tests can't run: the provider goes back to what it exposed, nothing is saved", async () => {
+  const f = fakeMagpie({ free: ["a:free", "b:free"], picks: ["old-pick"] })
   try {
     f.setState({ testError: true })
-    await assert.rejects(K.runOnce({ opts: opts(), id: "relay", fs, env: f.env, spawnImpl: f.spawnImpl }), /测试模型失败.*own-api/)
-    assert.equal(f.calls().filter((c) => c.args[1] === "models").length, 0, "nothing saved")
-    assert.deepEqual(f.picks(), ["old-pick"])
-  } finally {
-    f.cleanup()
-  }
-})
-
-test("the save itself fails: said so, and the picks stay as they were", async () => {
-  const f = fakeMagpie({ live: { models: [m("a:free")] } })
-  try {
-    f.setState({ saveError: true })
     await assert.rejects(K.runOnce({ opts: opts(), id: "relay", fs, env: f.env, spawnImpl: f.spawnImpl }), (e) => {
-      assert.equal(e.step, "save")
+      assert.equal(e.step, "test")
+      assert.match(e.message, /测试模型失败.*own-api/)
+      assert.match(e.message, /已恢复成运行前的 1 个/)
       return true
     })
-    assert.deepEqual(f.picks(), ["old-pick"])
+    // it was switched to Free only to learn the free models, and put back
+    assert.deepEqual(f.calls().at(-1).args, ["provider", "models", "relay", "old-pick"])
+    assert.deepEqual(f.state(), { mode: "picks", picks: ["old-pick"] })
   } finally {
     f.cleanup()
   }
 })
 
-test("a provider magpie doesn't know: refresh says so, nothing is saved", async () => {
-  const f = fakeMagpie({ live: { models: [m("a:free")] } })
+test("a command that hangs is given up on, and the picks stay as they were", async () => {
+  const f = fakeMagpie()
+  try {
+    f.setState({ hang: true })
+    const t0 = Date.now()
+    const got = await K.runOnce({ opts: opts({ commandTimeoutMs: 1500 }), id: "relay", fs, env: f.env, spawnImpl: f.spawnImpl }).then(
+      () => null,
+      (e) => e,
+    )
+    assert.ok(got instanceof K.StepError, "it gave up")
+    assert.equal(got.step, "refresh")
+    assert.equal(got.code, "timeout")
+    assert.ok(Date.now() - t0 < 6000, "it did not wait for the whole hang")
+    assert.equal(f.calls().length, 1)
+    assert.deepEqual(f.state(), { mode: "picks", picks: ["old-pick"] })
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("the save itself fails: the provider goes back to what it exposed", async () => {
+  const f = fakeMagpie({ picks: ["old-pick"] })
+  try {
+    // the first save (the switch to Free only) works, the final one fails
+    const orig = f.spawnImpl
+    let modelsSaves = 0
+    const spawnImpl = (exe, args, o) => {
+      if (args[0] === "provider" && args[1] === "models") modelsSaves++
+      if (args[0] === "provider" && args[1] === "models" && modelsSaves === 2) {
+        const child = new EventEmitter()
+        child.stdout = new EventEmitter()
+        child.stderr = new EventEmitter()
+        child.kill = () => {}
+        process.nextTick(() => {
+          child.stdout.emit("data", "")
+          child.stderr.emit("data", "provider models: disk is full\n")
+          child.emit("close", 1)
+        })
+        return child
+      }
+      return orig(exe, args, o)
+    }
+    await assert.rejects(K.runOnce({ opts: opts(), id: "relay", fs, env: f.env, spawnImpl }), (e) => {
+      assert.equal(e.step, "save")
+      assert.match(e.message, /保存失败.*disk is full/)
+      assert.match(e.message, /已恢复成运行前的 1 个/)
+      return true
+    })
+    assert.deepEqual(f.state(), { mode: "picks", picks: ["old-pick"] })
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("a provider magpie doesn't know: refresh says so, nothing else runs", async () => {
+  const f = fakeMagpie()
   try {
     f.setState({ unknown: ["nope"] })
     await assert.rejects(
@@ -319,7 +358,6 @@ test("a provider magpie doesn't know: refresh says so, nothing is saved", async 
       },
     )
     assert.equal(f.calls().length, 1, "stopped at the first step")
-    assert.deepEqual(f.picks(), ["old-pick"])
   } finally {
     f.cleanup()
   }
@@ -347,42 +385,6 @@ test("no magpie to run: said once, never retried", async () => {
   assert.equal(n, 1, "asked once: a magpie that isn't there won't appear by asking")
 })
 
-test("a command that hangs is given up on, and nothing is saved", async () => {
-  const f = fakeMagpie({ live: { models: [m("a:free")] } })
-  try {
-    f.setState({ hang: true })
-    const t0 = Date.now()
-    const got = await K.runOnce({ opts: opts({ commandTimeoutMs: 1500 }), id: "relay", fs, env: f.env, spawnImpl: f.spawnImpl }).then(
-      () => null,
-      (e) => e,
-    )
-    assert.ok(got instanceof K.StepError, "it gave up")
-    assert.equal(got.step, "refresh")
-    assert.equal(got.code, "timeout")
-    assert.ok(Date.now() - t0 < 6000, "it did not wait for the whole hang")
-    assert.equal(f.calls().length, 1)
-    assert.deepEqual(f.picks(), ["old-pick"])
-  } finally {
-    f.cleanup()
-  }
-})
-
-test("the list file is missing: said so, nothing is tested or saved, never retried", async () => {
-  const f = fakeMagpie({ live: { models: [m("a:free")] } })
-  try {
-    f.removeLive()
-    await assert.rejects(K.runOnce({ opts: opts(), id: "relay", fs, env: f.env, spawnImpl: f.spawnImpl }), (e) => {
-      assert.equal(e.step, "free")
-      assert.equal(e.code, "no-list")
-      assert.match(e.message, /读不到 magpie 存的模型列表/)
-      return true
-    })
-    assert.equal(f.calls().length, 1)
-  } finally {
-    f.cleanup()
-  }
-})
-
 test("a failing step is retried; a step that cannot work is not", async () => {
   let n = 0
   const flaky = async () => {
@@ -393,11 +395,11 @@ test("a failing step is retried; a step that cannot work is not", async () => {
   assert.equal(n, 3)
 
   let m2 = 0
-  const noList = async () => {
+  const noMagpie = async () => {
     m2++
-    throw new K.StepError("free", "no list", "no-list")
+    throw new K.StepError("refresh", "no magpie", "no-magpie")
   }
-  await assert.rejects(K.withRetries(noList, opts({ maxRetries: 5, retryDelayMs: 0 })), /no list/)
+  await assert.rejects(K.withRetries(noMagpie, opts({ maxRetries: 5, retryDelayMs: 0 })), /no magpie/)
   assert.equal(m2, 1)
 })
 
@@ -536,11 +538,7 @@ test("magpie is the host's own executable (MAGPIE_EXE), else the one on the PATH
   assert.equal(K.magpieExe(opts({ magpieExe: "/mine/magpie" }), { MAGPIE_EXE: "/opt/magpie" }), "/mine/magpie", "the option wins")
 })
 
-test("the cache folder is XDG_CACHE_HOME/magpie, else ~/.cache/magpie, as magpie finds it", () => {
-  assert.equal(K.cacheDir(opts(), { XDG_CACHE_HOME: "/x/" }), "/x/magpie")
-  assert.equal(K.cacheDir(opts(), { HOME: "/home/me/" }), "/home/me/.cache/magpie")
-  assert.equal(K.cacheDir(opts({ cacheDir: "/elsewhere" }), {}), "/elsewhere")
-})
+// ---- paths -------------------------------------------------------------------
 
 // ---- state ------------------------------------------------------------------
 

@@ -1,0 +1,26 @@
+<!doctype html>
+<!-- This is a magpie panel: it appears in every provider's editor, before
+     "Advanced", as one row (slot: provider). It edits this plugin's options
+     for the provider it is showing: magpie.context.provider.id. -->
+<meta charset="utf-8">
+<script src="/_magpie/bridge.js"></script>
+<link rel="stylesheet" href="provider.css">
+<script src="provider.js" defer></script>
+
+<div class="fmk">
+  <div class="fmk-row">
+    <label class="fmk-switch">
+      <input type="checkbox" id="on">
+      <span class="fmk-switch-txt">自动更新</span>
+    </label>
+    <span class="fmk-hint">每天到点跑一遍：获取模型 → 仅免费 → 测试模型 → 只选可用并保存</span>
+  </div>
+
+  <div class="fmk-times" id="times"></div>
+  <button type="button" class="fmk-add" id="add">添加时间</button>
+
+  <div class="fmk-foot">
+    <span class="fmk-saved" id="saved"></span>
+    <button type="button" class="fmk-save" id="save">保存</button>
+  </div>
+</div>

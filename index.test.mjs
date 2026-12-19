@@ -406,43 +406,37 @@ test("a failing step is retried; a step that cannot work is not", async () => {
 
 const at = (y, mo, d, h, mi) => new Date(y, mo - 1, d, h, mi, 0, 0)
 
-test("it runs once the hour has come, and once per host", () => {
-  const o = opts({ hour: 4 })
+test("a slot runs once it is due, and once per host", () => {
+  const o = opts({ schedules: { relay: { enabled: true, times: ["04:00"] } } })
+  const state = { version: 2, done: {} }
   // not due yet
-  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 3, 59), opts: o, lastRunOn: "", triedThisHost: false }), false)
-  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 4, 0), opts: o, lastRunOn: "", triedThisHost: false }), true)
-  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 23, 30), opts: o, lastRunOn: "", triedThisHost: false }), true)
-  // this host already ran once: not again, whatever came of it
-  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 9, 0), opts: o, lastRunOn: "", triedThisHost: true }), false)
-  // ran today and it worked: a fresh host doesn't run again (unless asked)
-  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 9, 0), opts: o, lastRunOn: "2026-12-19", triedThisHost: false }), false)
-  // ran yesterday: a fresh host runs today
-  assert.equal(K.shouldRun({ now: at(2026, 12, 20, 4, 0), opts: o, lastRunOn: "2026-12-19", triedThisHost: false }), true)
-  // a day every provider failed is tried once by this host, but a new host
-  // (the user fixed something, restarted) runs again once it is due
-  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 9, 0), opts: o, lastRunOn: "", triedThisHost: false }), true, "a failed day does not lock a fresh host out")
-  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 9, 1), opts: o, lastRunOn: "", triedThisHost: true }), false, "but the same host does not retry")
-  // unless asked to run again when the host starts
-  const again = opts({ hour: 4, runOnStartIfDoneToday: true })
-  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 9, 0), opts: again, lastRunOn: "2026-12-19", triedThisHost: false }), true)
-  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 9, 0), opts: again, lastRunOn: "2026-12-19", triedThisHost: true }), false)
-  // the host restarting after the hour, never having run today: it runs
-  assert.equal(K.shouldRun({ now: at(2026, 12, 19, 11, 5), opts: o, lastRunOn: "2026-12-18", triedThisHost: false }), true)
+  assert.deepEqual(K.dueJobs(at(2026, 12, 19, 3, 59), o, state, new Set()), [])
+  // due: one job
+  const jobs = K.dueJobs(at(2026, 12, 19, 4, 0), o, state, new Set())
+  assert.deepEqual(jobs.map((j) => [j.id, j.time]), [["relay", "04:00"]])
+  // the slot already ran today (state.done): no job
+  const ran = { version: 2, done: { "2026-12-19": { relay: ["04:00"] } } }
+  assert.deepEqual(K.dueJobs(at(2026, 12, 19, 9, 0), o, ran, new Set()), [])
+  // the slot failed today (not in done): a fresh host runs it again
+  assert.equal(K.dueJobs(at(2026, 12, 19, 9, 0), o, state, new Set()).length, 1, "a failed slot runs on a fresh host")
+  // but the same host (tried) does not retry a failed slot
+  const triedSet = new Set(["relay\u000004:00"])
+  assert.deepEqual(K.dueJobs(at(2026, 12, 19, 9, 1), o, state, triedSet), [])
+  // a new day: due again
+  assert.deepEqual(K.dueJobs(at(2026, 12, 20, 4, 0), o, ran, new Set()).map((j) => [j.id, j.time]), [["relay", "04:00"]])
+  // several providers, several slots each: every due one is a job, sorted by time
+  const multi = opts({ schedules: { a: { times: ["04:00", "14:00"] }, b: { times: ["05:00"] } } })
+  const mj = K.dueJobs(at(2026, 12, 19, 15, 0), multi, { version: 2, done: {} }, new Set())
+  assert.deepEqual(mj.map((j) => [j.id, j.time]), [["a", "04:00"], ["b", "05:00"], ["a", "14:00"]])
 })
 
-test("jitter moves today's time by a fixed amount that never goes back", () => {
-  const o = opts({ hour: 4, jitterMinutes: 30 })
-  const due = K.dueAt(at(2026, 12, 19, 0, 0), o)
-  assert.equal(due.getHours(), 4)
-  assert.ok(due.getMinutes() >= 0 && due.getMinutes() <= 30)
-  for (const mi of [0, 10, 20, 35, 50]) assert.equal(+K.dueAt(at(2026, 12, 19, 4, mi), o), +due, "the same moment all day")
-})
-
-test("nextDelay waits for the hour, then ticks", () => {
-  const o = opts({ hour: 4, tickMs: 60_000 })
-  assert.equal(K.nextDelay({ now: at(2026, 12, 19, 3, 59), opts: o }), 60_000)
-  assert.equal(K.nextDelay({ now: at(2026, 12, 19, 3, 0), opts: o }), 60_000)
-  assert.equal(K.nextDelay({ now: at(2026, 12, 19, 5, 0), opts: o }), 60_000)
+test("nextDelay waits for the soonest slot, then ticks", () => {
+  const o = opts({ schedules: { relay: { enabled: true, times: ["04:00", "14:00"] } }, tickMs: 60_000 })
+  assert.equal(K.nextDelay(at(2026, 12, 19, 3, 59), o), 60_000, "a minute to 04:00: one tick")
+  assert.equal(K.nextDelay(at(2026, 12, 19, 5, 0), o), 60_000, "past 04:00, next is 14:00, far: one tick")
+  assert.equal(K.nextDelay(at(2026, 12, 19, 15, 0), o), 60_000, "past all: one tick")
+  const off = opts({ schedules: { relay: { enabled: false, times: ["04:00"] } } })
+  assert.equal(K.nextDelay(at(2026, 12, 19, 3, 0), off), 30_000, "a provider switched off has no slot: one tick")
 })
 
 // ---- the timezone: hour is a clock time in a place, not in the container ----
@@ -468,48 +462,41 @@ test("localDay is the day in the configured timezone, not the container's", () =
   assert.equal(K.localDay(e, "Pacific/Pago_Pago"), "2026-12-18", "UTC-11")
 })
 
-test("dueAt is hour o'clock in the configured timezone", () => {
-  // hour 4 in Beijing on 2026-12-19 is 2026-12-18 20:00 UTC
-  const now = utc(2026, 12, 18, 0, 0) // any moment on Beijing's 19th after 08:00… take one
-  const at = K.dueAt(utc(2026, 12, 19, 2, 0), { hour: 4, jitterMinutes: 0, timezone: "Asia/Shanghai" })
-  assert.equal(+at, +utc(2026, 12, 18, 20, 0), "04:00 in Beijing")
-  void now
-  // the same hour in the container's own zone
-  const localAt = K.dueAt(utc(2026, 12, 19, 2, 0), { hour: 4, jitterMinutes: 0, timezone: "UTC" })
+test("slotDue is the clock time in the configured timezone", () => {
+  // 04:00 in Beijing on 2026-12-19 is 2026-12-18 20:00 UTC
+  const atSlot = K.slotDue(utc(2026, 12, 19, 2, 0), opts({ timezone: "Asia/Shanghai" }), "04:00")
+  assert.equal(+atSlot, +utc(2026, 12, 18, 20, 0), "04:00 in Beijing")
+  const localAt = K.slotDue(utc(2026, 12, 19, 2, 0), opts({ timezone: "UTC" }), "04:00")
   assert.equal(+localAt, +utc(2026, 12, 19, 4, 0), "04:00 UTC")
-  // a half-hour zone: 04:30 in Delhi is 23:00 UTC the day before
-  const delhi = K.dueAt(utc(2026, 12, 19, 2, 0), { hour: 4, jitterMinutes: 0, timezone: "Asia/Kolkata" })
-  assert.equal(+delhi, +utc(2026, 12, 18, 22, 30), "04:00 in Delhi (UTC+5:30)")
-  // "today" is the day in that zone too: at 01:00 Beijing on the 19th it is the 18th in UTC,
-  // and the next due time is still the 19th's 04:00 in Beijing
-  const early = K.dueAt(utc(2026, 12, 18, 17, 0), { hour: 4, jitterMinutes: 0, timezone: "Asia/Shanghai" })
-  assert.equal(+early, +utc(2026, 12, 18, 20, 0))
-  // a zone with daylight saving: 04:00 Berlin on a summer day is 02:00 UTC
-  const summer = K.dueAt(utc(2026, 6, 15, 10, 0), { hour: 4, jitterMinutes: 0, timezone: "Europe/Berlin" })
-  assert.equal(+summer, +utc(2026, 6, 15, 2, 0), "04:00 in Berlin in June (CEST, UTC+2)")
-  const winter = K.dueAt(utc(2026, 12, 15, 10, 0), { hour: 4, jitterMinutes: 0, timezone: "Europe/Berlin" })
-  assert.equal(+winter, +utc(2026, 12, 15, 3, 0), "04:00 in Berlin in December (CET, UTC+1)")
+  const delhi = K.slotDue(utc(2026, 12, 19, 2, 0), opts({ timezone: "Asia/Kolkata" }), "04:30")
+  assert.equal(+delhi, +utc(2026, 12, 18, 23, 0), "04:30 in Delhi (UTC+5:30)")
+  // a zone with daylight saving: 04:00 Berlin summer and winter
+  const summer = K.slotDue(utc(2026, 6, 15, 10, 0), opts({ timezone: "Europe/Berlin" }), "04:00")
+  assert.equal(+summer, +utc(2026, 6, 15, 2, 0), "04:00 in Berlin in June (CEST)")
+  const winter = K.slotDue(utc(2026, 12, 15, 10, 0), opts({ timezone: "Europe/Berlin" }), "04:00")
+  assert.equal(+winter, +utc(2026, 12, 15, 3, 0), "04:00 in Berlin in December (CET)")
 })
 
-test("the day a run counts on is the day in the timezone", () => {
-  // It ran at 04:05 Beijing on the 19th (= 20:05 UTC on the 18th): that is the 19th
-  // in Beijing, so a look at 21:00 UTC (05:00 Beijing) sees it as done today.
-  const o = opts({ hour: 4, timezone: "Asia/Shanghai" })
-  const state = { lastRunOn: "2026-12-19", lastTryOn: "2026-12-19" }
-  assert.equal(K.shouldRun({ now: utc(2026, 12, 18, 21, 0), opts: o, ...state }), false, "ran today (Beijing)")
+test("the day a slot counts on is the day in the timezone", () => {
+  const o = opts({ schedules: { relay: { enabled: true, times: ["04:00"] } }, timezone: "Asia/Shanghai" })
+  // it ran at 04:05 Beijing on the 19th (= 20:05 UTC on the 18th): the slot
+  // belongs to the 19th in Beijing, so at 21:00 UTC (05:00 Beijing) it is done
+  const ran = { version: 2, done: { "2026-12-19": { relay: ["04:00"] } } }
+  assert.deepEqual(K.dueJobs(utc(2026, 12, 18, 21, 0), o, ran, new Set()), [], "done for Beijing's 19th")
   // and at 20:30 UTC on the 19th (= 04:30 Beijing on the 20th) it is a new day
-  assert.equal(K.shouldRun({ now: utc(2026, 12, 19, 20, 30), opts: o, ...state }), true, "a new day in Beijing")
+  assert.equal(K.dueJobs(utc(2026, 12, 19, 20, 30), o, ran, new Set()).length, 1, "a new day in Beijing")
   // not yet 04:00 Beijing on the 19th: not due
-  assert.equal(K.shouldRun({ now: utc(2026, 12, 18, 19, 59), opts: o, lastRunOn: "", lastTryOn: "" }), false)
-  assert.equal(K.shouldRun({ now: utc(2026, 12, 18, 20, 0), opts: o, lastRunOn: "", lastTryOn: "" }), true, "04:00 sharp in Beijing")
+  assert.equal(K.dueJobs(utc(2026, 12, 18, 19, 59), o, { version: 2, done: {} }, new Set()).length, 0)
+  assert.equal(K.dueJobs(utc(2026, 12, 18, 20, 0), o, { version: 2, done: {} }, new Set()).length, 1, "04:00 sharp in Beijing")
 })
 
-test("the case from the container: hour 14 was set meaning Beijing, the clock was UTC", () => {
-  // 2026-12-19 06:10 UTC is 14:10 in Beijing. With hour 14 and no timezone
-  // (the container's UTC) that is 8 hours off; with the default timezone it is due now.
+test("the case from the container: 14:00 meant Beijing, the clock was UTC", () => {
+  // 2026-12-19 06:10 UTC is 14:10 in Beijing. A 14:00 slot in Asia/Shanghai is
+  // due now; the same slot in UTC is eight hours away.
   const now = utc(2026, 12, 19, 6, 10)
-  assert.equal(K.shouldRun({ now, opts: opts({ hour: 14, timezone: "UTC" }), lastRunOn: "", lastTryOn: "" }), false, "14:00 UTC is still to come")
-  assert.equal(K.shouldRun({ now, opts: opts({ hour: 14, timezone: "Asia/Shanghai" }), lastRunOn: "", lastTryOn: "" }), true, "14:00 in Beijing has passed")
+  const s = { version: 2, done: {} }
+  assert.equal(K.dueJobs(now, opts({ schedules: { relay: { times: ["14:00"] } }, timezone: "UTC" }), s, new Set()).length, 0, "14:00 UTC is still to come")
+  assert.equal(K.dueJobs(now, opts({ schedules: { relay: { times: ["14:00"] } }, timezone: "Asia/Shanghai" }), s, new Set()).length, 1, "14:00 in Beijing has passed")
 })
 
 test("timezone option: a name Intl knows, else local, else the default", () => {
@@ -530,14 +517,18 @@ test("localDay is the calendar day", () => {
 
 test("options fall back to their defaults when missing or of the wrong type", () => {
   assert.deepEqual(K.mergeOptions(undefined), K.mergeOptions({}))
-  const o = K.mergeOptions({ providers: ["a", " a ", "", 5, "b"], hour: "7", jitterMinutes: 999, testBatchSize: 1.5, enabled: "yes" })
-  assert.deepEqual(o.providers, ["a", "b"])
-  assert.equal(o.hour, 7)
-  assert.equal(o.jitterMinutes, K.DEFAULTS.jitterMinutes, "out of range: the default")
-  assert.equal(o.testBatchSize, K.DEFAULTS.testBatchSize, "not an integer: the default")
-  assert.equal(o.enabled, true)
+  assert.deepEqual(K.mergeOptions({}).schedules, {}, "no schedules by default")
+  assert.deepEqual(K.mergeOptions({ schedules: { NVIDIA: { times: ["4:30", "04:30", 7] } } }).schedules, { nvidia: { enabled: true, times: ["04:30", "07:00"] } })
+  assert.equal(K.mergeOptions({ enabled: "yes" }).enabled, true)
   assert.equal(K.mergeOptions({ maxRetries: 0 }).maxRetries, 0)
-  assert.equal(K.mergeOptions({ hour: 24 }).hour, K.DEFAULTS.hour)
+  assert.equal(K.mergeOptions({ testBatchSize: 1.5 }).testBatchSize, K.DEFAULTS.testBatchSize, "not an integer: the default")
+  // the old providers + hour form still works
+  assert.deepEqual(K.mergeOptions({ providers: ["a", " a "], hour: 7 }).schedules, { a: { enabled: true, times: ["07:00"] } })
+  // a broken schedule is dropped, not a crash
+  assert.deepEqual(K.mergeOptions({ schedules: { x: { times: ["not a time"] } } }).schedules, {})
+  assert.deepEqual(K.mergeOptions({ schedules: { x: null } }).schedules, {})
+  // a bare number is a valid hour, as a bare time string is
+  assert.deepEqual(K.mergeOptions({ schedules: { x: 5 } }).schedules, { x: { enabled: true, times: ["05:00"] } })
 })
 
 test("magpie is the host's own executable (MAGPIE_EXE), else the one on the PATH", () => {
@@ -554,25 +545,22 @@ test("the cache folder is XDG_CACHE_HOME/magpie, else ~/.cache/magpie, as magpie
 
 // ---- state ------------------------------------------------------------------
 
-test("state remembers the day it ran, and survives the host restarting", () => {
+test("state remembers which slots ran, and survives the host restarting", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fmk-"))
   try {
     const s0 = K.readState(fs, dir)
-    assert.equal(s0.lastRunOn, "")
-    K.writeState(fs, dir, { ...s0, lastRunOn: "2026-12-19" })
-    assert.equal(K.readState(fs, dir).lastRunOn, "2026-12-19")
-    // a day every provider failed writes no day: the next host may run again
-    K.writeState(fs, dir, { ...s0, lastRunOn: "" })
-    assert.equal(K.readState(fs, dir).lastRunOn, "")
-    // a damaged file reads as "never ran", which runs once more, never never
+    assert.deepEqual(s0.done, {})
+    K.writeState(fs, dir, { ...s0, done: { "2026-12-19": { relay: ["04:00", "14:30"] } } })
+    assert.deepEqual(K.readState(fs, dir).done, { "2026-12-19": { relay: ["04:00", "14:30"] } })
+    // a damaged file reads as "nothing ran", which runs again, never never
     fs.writeFileSync(K.stateFile(dir), "{not json")
-    assert.equal(K.readState(fs, dir).lastRunOn, "")
-    // a day that isn't a date is no day
-    fs.writeFileSync(K.stateFile(dir), JSON.stringify({ lastRunOn: 20261219 }))
-    assert.equal(K.readState(fs, dir).lastRunOn, "")
-    // a state file from the version that kept lastTryOn still reads fine
+    assert.deepEqual(K.readState(fs, dir).done, {})
+    // a day that isn't a date, or a time that isn't a time, is dropped
+    fs.writeFileSync(K.stateFile(dir), JSON.stringify({ done: { yesterday: { relay: ["04:00"] }, "2026-12-19": { relay: ["04:00", "not a time"] } } }))
+    assert.deepEqual(K.readState(fs, dir).done, { "2026-12-19": { relay: ["04:00"] } })
+    // an old-version state file (lastRunOn) reads as nothing: the fields are ignored
     fs.writeFileSync(K.stateFile(dir), JSON.stringify({ lastRunOn: "2026-12-18", lastTryOn: "2026-12-19" }))
-    assert.equal(K.readState(fs, dir).lastRunOn, "2026-12-18")
+    assert.deepEqual(K.readState(fs, dir).done, {})
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -622,20 +610,16 @@ test("unconfigured: it says what it needs, and runs nothing", async () => {
   const input = { directory: dir, client: { app: { log: async (o) => logs.push(o) } } }
   try {
     await plugin.server(input, {})
-    assert.ok(logs.some((l) => /providers/.test(l.message)))
+    assert.ok(logs.some((l) => /schedules/.test(l.message) || /配置/.test(l.message)))
     assert.ok(logs.every((l) => l.service === "free-models-keeper"))
     logs.length = 0
     await plugin.server(input, { enabled: false })
     assert.equal(logs.length, 1)
     assert.match(logs[0].message, /已按选项关闭/)
-    // no key, no permission: nothing to set up beyond naming the providers
     logs.length = 0
-    await plugin.server(input, { providers: ["relay"], startDelayMs: 3_600_000 })
-    assert.match(logs.at(-1).message, /已就绪.*relay/)
-    assert.doesNotMatch(
-      logs.map((l) => l.message).join("\n"),
-      /密钥|gateway-key|admin/,
-    )
+    await plugin.server(input, { schedules: { relay: { times: ["04:00"] } }, startDelayMs: 3_600_000 })
+    assert.match(logs.at(-1).message, /已就绪.*relay 04:00/)
+    assert.doesNotMatch(logs.map((l) => l.message).join("\n"), /密钥|gateway-key|admin/)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

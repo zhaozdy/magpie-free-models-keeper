@@ -1,10 +1,10 @@
 {
   "name": "magpie-free-models-keeper",
-  "version": "0.2.1",
-  "description": "magpie plugin: every day, press a provider's own buttons for it — fetch the model list, keep the free ones (Free only), test them (Test models), and save those that answer as its picks (Working only). Runs magpie's own commands; no keys, no permissions.",
+  "version": "0.3.0",
+  "description": "magpie plugin: on each provider's own schedule, press its buttons for it — fetch the model list, keep the free ones (Free only), test them (Test models), and save those that answer as its picks (Working only). Runs magpie's own commands; no keys. A panel in every provider's editor and a page set the schedule.",
   "type": "module",
   "main": "./index.mjs",
-  "files": ["index.mjs", "README.md", "LICENSE"],
+  "files": ["index.mjs", "README.md", "LICENSE", "ui", "page"],
   "keywords": ["magpie", "magpie-plugin", "opencode", "opencode-plugin", "free-models", "provider"],
   "license": "MIT",
   "scripts": {
@@ -16,15 +16,29 @@
   "magpie": {
     "name": "Free models keeper",
     "summary": {
-      "en": "Every day: fetch the model list, keep the free ones, test them, and save those that answer — with magpie's own buttons, pressed for you.",
-      "zh": "每天定时替你按一遍：获取模型、仅免费、测试模型、只选可用并保存。全部用 magpie 自带的功能。"
+      "en": "On each provider's schedule: fetch the list, keep the free ones, test them, save those that answer — magpie's own buttons, pressed for you.",
+      "zh": "按每个供应商的时间表，定时替你按一遍：获取模型、仅免费、测试模型、只选可用并保存。全部用 magpie 自带的功能。"
     },
+    "panels": [
+      {
+        "slot": "provider",
+        "file": "ui/provider.html",
+        "title": "自动更新",
+        "titles": { "en": "Auto update" }
+      }
+    ],
+    "page": {
+      "title": "Free models keeper",
+      "file": "page/index.html",
+      "titles": { "zh": "免费模型自动更新" }
+    },
+    "permissions": ["providers:list"],
     "options": {
       "enabled": true,
-      "providers": [],
-      "hour": 4,
-      "timezone": "Asia/Shanghai",
-      "jitterMinutes": 0
+      "schedules": {
+        "nvidia": { "enabled": true, "times": ["04:00"] }
+      },
+      "timezone": "Asia/Shanghai"
     }
   }
 }

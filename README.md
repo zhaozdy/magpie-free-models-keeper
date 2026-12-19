@@ -1,46 +1,63 @@
 # magpie-free-models-keeper
 
-一个 [magpie](https://github.com/yetone/magpie) 插件：**每天定时**，替你对指定的供应商按一遍 magpie 自带的四个按钮：
+一个 [magpie](https://github.com/yetone/magpie) 插件：**按每个供应商自己的时间表**，定时替你对它按一遍 magpie 自带的四个按钮：
 
 1. **获取模型** —— 拉取上游的模型列表
 2. **仅免费** —— 筛出免费的模型
 3. **测试模型** —— 给每个免费模型发一个极小的请求，看它能不能应答
 4. **只选可用 → 保存** —— 把应答了的保存为这个供应商的挑选
 
-这四件事都是 magpie 本来就有的功能，插件只是让它们自动化。所有请求都由 **magpie 自己发出**（用它已经保存的密钥、代理和设置），插件完全不接触供应商的 API，不需要任何额外的密钥、权限或设置。
+每个供应商一天可以跑多次，各供应商的次数和时间都不同。这四件事都是 magpie 本来就有的功能，插件只是让它们自动化。所有请求都由 **magpie 自己发出**（用它已经保存的密钥、代理和设置），插件完全不接触供应商的 API，不需要任何额外的密钥或权限。
 
 ## 安装
 
 ```sh
-magpie plugin add ./magpie-free-models-keeper
+magpie plugin add github:zhaozdy/magpie-free-models-keeper
 ```
 
-或者从 git：`magpie plugin add github:你的用户名/magpie-free-models-keeper`。
+## 设置（GUI）
 
-## 配置要处理哪些供应商
+装好后有两个地方可以设置：
 
-`providers` 是供应商 **id** 的数组——Providers 页每一行的灰色小字，或者 `magpie providers` 输出的第二列：
+1. **每个供应商的编辑器里**多出一行「自动更新」面板——开关 + 时间点，直接在那里设置这个供应商。
+2. **插件自己的页面**（Plugins 页里点开）——列出所有供应商，统一设置时间表和时区。
+
+两者改的都是同一份配置，随便用哪个。
+
+## 配置长什么样
+
+插件选项里的 `schedules` 是「供应商 id → 时间表」：
+
+```json
+{
+  "schedules": {
+    "nvidia":      { "enabled": true, "times": ["04:00", "14:30"] },
+    "workbuddy-2": { "enabled": true, "times": ["03:00"] }
+  },
+  "timezone": "Asia/Shanghai"
+}
+```
+
+也可以用命令行设置：
 
 ```sh
-magpie plugin options magpie-free-models-keeper '{"providers":["openrouter","my-relay"]}'
+magpie plugin options github:zhaozdy/magpie-free-models-keeper \
+  '{"schedules":{"nvidia":{"enabled":true,"times":["04:00","14:30"]},"workbuddy-2":{"enabled":true,"times":["03:00"]}},"timezone":"Asia/Shanghai"}'
 ```
 
-不指定 `providers` 时插件什么都不做，只在日志里提醒一句。这是有意的：装上插件不该悄悄改掉任何供应商。
+不配置任何供应商时插件什么都不做，只在日志里提醒一句。这是有意的：装上插件不该悄悄改掉任何供应商。
 
 ## 选项
 
 | 选项 | 默认 | 说明 |
 | --- | --- | --- |
-| `providers` | `[]` | 要处理的供应商 id。空 = 不处理任何供应商 |
-| `hour` | `4` | 每天几点跑（0–23），按 `timezone` 的钟点 |
-| `timezone` | `Asia/Shanghai` | `hour` 按哪个时区算（IANA 名字）。容器里的 magpie 多半是 UTC，所以不按容器的时间；设成 `local` 则按容器自己的时区 |
-| `jitterMinutes` | `0` | 到点后最多再晚几分钟（错峰用） |
-| `enabled` | `true` | 设为 `false` 暂停 |
+| `schedules` | `{}` | 供应商 id → `{ enabled, times: ["HH:MM", …] }`。空 = 不处理任何供应商 |
+| `timezone` | `Asia/Shanghai` | 时间按哪个时区算（IANA 名字）。容器里的 magpie 多半是 UTC，所以不按容器的钟点；`"local"` 按容器自己的时区 |
+| `enabled` | `true` | 总开关，设为 `false` 全部暂停 |
 | `testBatchSize` | `10` | 一批同时测多少个模型（magpie 自己按 4 并发、整批 90 秒上限执行，模型多时自动分批） |
 | `maxRetries` | `1` | 某一步失败时的重试次数 |
 | `retryDelayMs` | `20000` | 重试间隔 |
 | `commandTimeoutMs` | `150000` | 每条 magpie 命令最多等多久 |
-| `runOnStartIfDoneToday` | `false` | magpie 启动时如果今天已经成功跑过，要不要再跑一次 |
 | `magpieExe` | 宿主给的 `MAGPIE_EXE`，否则 `PATH` 上的 `magpie` | magpie 可执行文件（一般不用设） |
 
 ## 它怎么工作
@@ -60,40 +77,36 @@ magpie plugin options magpie-free-models-keeper '{"providers":["openrouter","my-
 
 ## 行为说明
 
-- **一天只跑一次。** 跑过的日期记在配置目录下的 `free-models-keeper.json` 里。magpie 重启插件宿主（添加/移除/开关任何插件都会）后，插件重新加载，靠这个文件知道今天已经跑过，不会再跑一遍。
-- **失败的日子也只试一次。** 如果某天所有供应商都没跑成（上游宕机、命令挂住……），这一天**不会**每隔几分钟再去撞一遍上游，而是留到明天的到点再试。`runOnStartIfDoneToday` 只对「今天成功过」的情况有效。
-- **什么时候跑。** 每天到 `hour` 点（`timezone` 的钟点，默认北京时间）之后的第一次检查时跑；如果 magpie 那时没开着，下次启动时发现「今天到点了但还没跑」会补跑一次。
-- **全部失败时照实保存空列表。** 如果某天所有免费模型都没应答，供应商的挑选会被清空（相当于「全不选」），agent 在该供应商恢复前用不了它的模型，第二天自动重试。
+- **每个时间槽一天跑一次。** 跑过的 (供应商, 时间) 记在配置目录下的 `free-models-keeper.json` 里。magpie 重启插件宿主（添加/移除/开关任何插件都会）后，插件重新加载，靠这个文件知道哪些槽已经跑过，不会重跑。
+- **失败的槽不锁死。** 一个槽失败了，这个宿主实例不会再试（免得每个 tick 去撞上游）；但宿主重启后到点了会再试一次——重启往往正是你修了点什么之后。
+- **什么时候跑。** 每个时间点到了之后的下一次检查时跑；如果 magpie 那时没开着，下次启动时会补跑「今天已经过了但还没跑」的槽。
+- **全部失败时照实保存空列表。** 如果某天所有免费模型都没应答，供应商的挑选会被清空（相当于「全不选」），agent 在该供应商恢复前用不了它的模型，下个时间点自动重试。
 - **任何一步出错，什么都不改。** 供应商的挑选保持原来的样子。
 
 ## 对 magpie 的影响：没有
-
-这是按硬性要求做的，针对的是插件宿主源码（`host.js`）里会导致「所有插件的供应商一起下线」的几个机制：
 
 - 不提供供应商、不登录任何服务、**没有返回任何钩子**
 - **不往 stdout 写任何东西**（那会破坏宿主的协议线），日志只走 `client.app.log`
 - **定时器全部 `unref`**：magpie 关掉宿主时它能干净退出，不会被拖住
 - **magpie 命令还在跑时宿主被停掉，宿主照样能退出**（有测试）
 - **插件函数永不抛出、永不漏出未处理的 rejection**
-- 没配置 `providers` 时什么都不做
+- 没配置 `schedules` 时什么都不做
 - 写 magpie 的缓存列表文件？**从不**，只读。它自己的状态文件是配置目录下的 `free-models-keeper.json`，可随手删
 
-卸载：`magpie plugin remove magpie-free-models-keeper`。供应商的挑选保持最后一次保存的样子。
+卸载：`magpie plugin remove github:zhaozdy/magpie-free-models-keeper`。供应商的挑选保持最后一次保存的样子。
 
 ## 看日志
 
 插件只通过 `client.app.log` 写日志，在 magpie 的日志里以 `plugin [level]: [free-models-keeper] …` 的形式出现：
 
 ```
-plugin info: [free-models-keeper] 已就绪：每天 04:00 左右（本机时间）处理 openrouter，用 /opt/magpie/bin/magpie。
-plugin info: [free-models-keeper] 开始一次运行：openrouter
-plugin info: [free-models-keeper] openrouter: 获取模型
-plugin info: [free-models-keeper] openrouter: 从 312 个模型里筛出免费的
-plugin info: [free-models-keeper] openrouter: 测试 10 个模型
-plugin info: [free-models-keeper] openrouter: 保存 9 个可用的模型
-plugin info: [free-models-keeper] openrouter: 完成 —— 列表 312 · 免费 27 · 测了 27 · 可用 9 · 没应答 18 · 保存 9 个
-plugin info: [free-models-keeper] openrouter: 没应答的模型（18 个，只列前 8 个）：deepseek/deepseek-v4:free 503 no available channel ｜ …
-plugin info: [free-models-keeper] 运行结束：1 个供应商，完成 1 个 —— 列表 312 · 免费 27 · 测了 27 · 可用 9 · 保存 9 个模型
+plugin info: [free-models-keeper] 已就绪（Asia/Shanghai）：nvidia 04:00/14:30，workbuddy-2 03:00，用 /magpie。
+plugin info: [free-models-keeper] 开始：nvidia@04:00
+plugin info: [free-models-keeper] nvidia: 获取模型
+plugin info: [free-models-keeper] nvidia: 测试 12 个模型
+plugin info: [free-models-keeper] nvidia: 保存 9 个可用的模型
+plugin info: [free-models-keeper] nvidia@04:00: 完成 —— 列表 312 · 免费 27 · 测了 27 · 可用 9 · 没应答 18 · 保存 9 个
+plugin info: [free-models-keeper] 运行结束：1 个任务，完成 1 个 —— 列表 312 · 免费 27 · 测了 27 · 可用 9 · 保存 9 个模型
 ```
 
 ## 测试
@@ -106,7 +119,7 @@ npm test     # node --test index.test.mjs host.test.mjs
 
 ## 兼容性
 
-- magpie 带 `provider refresh` / `provider test` / `provider models` 命令的版本。
+- magpie 带 `provider refresh` / `provider test` / `provider models` 命令和面板（`panels`、`page`）支持的版本。
 - 运行在 magpie 的插件宿主（Bun）里；在 Node 20+ 下也能加载。
 - Windows、macOS、Linux。Windows 上用 npm 全局装的 magpie 是一个 `.cmd`，插件会经 shell 运行它。
 

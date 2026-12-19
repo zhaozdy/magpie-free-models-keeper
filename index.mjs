@@ -6,6 +6,13 @@
 //   3. 测试模型      magpie provider test <id> <模型…>
 //   4. 只选可用+保存  magpie provider models <id> <通过的模型…>
 //
+// 每个供应商有自己的时间表（一天可以跑多次，各供应商次数不同）：
+//
+//   options.schedules = {
+//     "nvidia":      { enabled: true, times: ["04:00", "14:30"] },
+//     "workbuddy-2": { enabled: true, times: ["03:00"] },
+//   }
+//
 // 这四件事都是 magpie 自带的功能，本插件只是让它们自动化。所有请求都由
 // magpie 自己发出（用它已经保存的密钥、代理和设置），插件完全不接触供应商
 // 的 API，也不需要任何额外的密钥或权限。
@@ -17,22 +24,20 @@
 // 注意：入口文件导出的「每个函数」都会被宿主当成插件调用（host.js 的
 // servers），所以这里只导出两个东西：default { server } 和 _internal 对象。
 
-const STATE_VERSION = 1
+const STATE_VERSION = 2
 const STATE_FILE = "free-models-keeper.json"
 const SERVICE = "free-models-keeper"
 
 // 默认选项。用户在插件选项（plugins.json 的 options，或 magpie plugin options）里覆盖。
 const DEFAULTS = {
   enabled: true,
-  // 要处理的供应商 id（Providers 页每一行的灰色小字，或 `magpie providers` 的第二列）。
+  // 每个供应商的自动更新时间表：供应商 id → { enabled, times: ["HH:MM", …] }。
   // 空 = 不处理任何供应商：必须明确指定，免得装上就改了别人的供应商。
-  providers: [],
-  // 本机时间每天几点跑，0–23。到点之后第一次醒来时跑。
-  hour: 4,
-  // 到点后最多再晚多少分钟（错峰，0 = 不错峰）。
-  jitterMinutes: 0,
-  // 宿主启动时如果今天已经成功跑过，要不要再跑一次。
-  runOnStartIfDoneToday: false,
+  schedules: {},
+  // 「每天几点」按哪个时区算。容器里的 magpie 多半跑在 UTC，而人想的是
+  // 自己的钟点：这里写 IANA 的名字（Asia/Shanghai、Europe/Berlin…），
+  // times 就是那个地方的钟点。"local" 按容器自己的时区（容器设了 TZ 时用）。
+  timezone: "Asia/Shanghai",
   // 一批同时测多少个模型。magpie 的 provider test 自己按 4 并发跑，整批
   // 上限 90 秒；模型多时由这里分批，免得整批撞上超时。
   testBatchSize: 10,
@@ -42,14 +47,10 @@ const DEFAULTS = {
   // 某一步失败时最多重试几次、间隔多久。
   maxRetries: 1,
   retryDelayMs: 20_000,
-  // 多久检查一次「到点了没有」（毫秒）。
-  tickMs: 60_000,
+  // 多久检查一次「到点了没有」（毫秒）。一天多次的调度需要更勤。
+  tickMs: 30_000,
   // 宿主起来后等多少秒再第一次检查（给 magpie 时间起来）。
   startDelayMs: 60_000,
-  // 「每天几点」按哪个时区算。容器里的 magpie 多半跑在 UTC，而人想的是
-  // 自己的钟点：这里写 IANA 的名字（Asia/Shanghai、Europe/Berlin…），
-  // hour 就是那个地方的钟点。"local" 按容器自己的时区（容器设了 TZ 时用）。
-  timezone: "Asia/Shanghai",
 }
 
 // StepError 是四步里某一步的失败；step 说的是哪一步。
@@ -106,22 +107,88 @@ const wall = (d, zone) => {
   return { y: get("year"), mo: get("month") - 1, d: get("day"), h: get("hour"), mi: get("minute") }
 }
 
+// timesOf 把一个时间表达规范成 "HH:MM" 的数组：接受 "04:00"、"4:30"、4（整点）、
+// 数组，去重、排序、丢掉看不懂的。
+const timesOf = (v) => {
+  const raw = Array.isArray(v) ? v : [v]
+  const out = []
+  for (const x of raw) {
+    let h, mi
+    if (typeof x === "number" && Number.isInteger(x) && x >= 0 && x < 24) {
+      h = x
+      mi = 0
+    } else if (typeof x === "string") {
+      const m = /^(\d{1,2}):(\d{2})$/.exec(x.trim())
+      if (m) {
+        h = Number(m[1])
+        mi = Number(m[2])
+        if (h > 23 || mi > 59) continue
+      } else if (/^\d{1,2}$/.test(x.trim())) {
+        h = Number(x)
+        if (h > 23) continue
+        mi = 0
+      } else {
+        continue
+      }
+    } else {
+      continue
+    }
+    const t = `${String(h).padStart(2, "0")}:${String(mi).padStart(2, "0")}`
+    if (!out.includes(t)) out.push(t)
+  }
+  return out.sort()
+}
+
+// scheduleOf 把一个供应商的时间表规范成 { enabled, times }：
+//   接受 { enabled, times }、数组（当作 times）、字符串（当作一个时间）。
+const scheduleOf = (v) => {
+  if (Array.isArray(v)) return { enabled: true, times: timesOf(v) }
+  if (typeof v === "string" || typeof v === "number") return { enabled: true, times: timesOf(v) }
+  if (v && typeof v === "object") {
+    const times = timesOf(v.times)
+    const enabled = v.enabled === undefined ? true : asBool(v.enabled, true)
+    return { enabled, times }
+  }
+  return { enabled: true, times: [] }
+}
+
+// schedulesOf 把用户给的配置解析成 { [providerId]: { enabled, times } }。
+//   新格式：schedules = { "nvidia": { enabled, times: ["04:00"] }, … }
+//   旧格式（兼容）：providers = ["nvidia"], hour = 4 → 每个供应商每天一次。
+const schedulesOf = (o) => {
+  if (o?.schedules && typeof o.schedules === "object" && !Array.isArray(o.schedules)) {
+    const out = {}
+    for (const [k, v] of Object.entries(o.schedules)) {
+      const id = trim(k).toLowerCase()
+      if (!id) continue
+      const s = scheduleOf(v)
+      if (s.times.length === 0) continue // 没有时间点等于没配
+      out[id] = s
+    }
+    return out
+  }
+  if (Array.isArray(o?.providers) && o.providers.length > 0) {
+    const hour = asInt(o?.hour, 0, 23, 4)
+    const out = {}
+    for (const id of asArray(o.providers)) out[id.toLowerCase()] = { enabled: true, times: [`${String(hour).padStart(2, "0")}:00`] }
+    return out
+  }
+  return {}
+}
+
 // mergeOptions 把用户选项并到默认值上；类型不对的字段回落到默认值。
 const mergeOptions = (o) => {
   o = o && typeof o === "object" && !Array.isArray(o) ? o : {}
   return {
     enabled: asBool(o.enabled, DEFAULTS.enabled),
-    providers: asArray(o.providers),
-    hour: asInt(o.hour, 0, 23, DEFAULTS.hour),
-    jitterMinutes: asInt(o.jitterMinutes, 0, 180, DEFAULTS.jitterMinutes),
-    runOnStartIfDoneToday: asBool(o.runOnStartIfDoneToday, DEFAULTS.runOnStartIfDoneToday),
+    schedules: schedulesOf(o),
+    timezone: timezoneOf(o.timezone),
     testBatchSize: asInt(o.testBatchSize, 1, 64, DEFAULTS.testBatchSize),
     commandTimeoutMs: asInt(o.commandTimeoutMs, 1_000, 600_000, DEFAULTS.commandTimeoutMs),
     maxRetries: asInt(o.maxRetries, 0, 5, DEFAULTS.maxRetries),
     retryDelayMs: asInt(o.retryDelayMs, 0, 600_000, DEFAULTS.retryDelayMs),
     tickMs: asInt(o.tickMs, 10_000, 3_600_000, DEFAULTS.tickMs),
     startDelayMs: asInt(o.startDelayMs, 0, 3_600_000, DEFAULTS.startDelayMs),
-    timezone: timezoneOf(o.timezone),
     // 高级：覆盖 magpie 可执行文件和缓存目录（一般不用设）
     magpieExe: trim(o.magpieExe),
     cacheDir: trim(o.cacheDir),
@@ -396,7 +463,7 @@ const withRetries = async (fn, opts) => {
 
 const pad = (n) => String(n).padStart(2, "0")
 
-// localDay 是 d 在 opts 时区的日期 "YYYY-MM-DD"（一天按那个地方的日历算，
+// localDay 是 d 在 zone 的日期 "YYYY-MM-DD"（一天按那个地方的日历算，
 // 不按滚动 24 小时）。
 const localDay = (d, zone = "local") => {
   const w = wall(d, zone)
@@ -419,39 +486,50 @@ const wallToUtc = (y, mo, d, h, mi, zone) => {
   return new Date(t)
 }
 
-// dueAt 是「今天到点」的时刻：opts 时区的 opts.hour 点，加上按日期固定的
-// 错峰偏移。now 是当前时刻（Date）。
-const dueAt = (now, opts) => {
+// slotDue 是「今天 time 这个槽」的时刻（time 是 "HH:MM"，opts 时区的钟点）。
+const slotDue = (now, opts, time) => {
+  const [h, mi] = time.split(":").map(Number)
   const w = wall(now, opts.timezone)
-  const seed = (w.y * 372 + (w.mo + 1) * 31 + w.d) % 997
-  const shift = opts.jitterMinutes > 0 ? seed % (opts.jitterMinutes + 1) : 0
-  return wallToUtc(w.y, w.mo, w.d, opts.hour, shift, opts.timezone)
+  return wallToUtc(w.y, w.mo, w.d, h, mi, opts.timezone)
 }
 
-// shouldRun 说现在该不该跑：过了今天的到点时刻，并且——
-//   - 这个宿主实例还没试过（triedThisHost，内存里），并且
-//   - 今天还没成功跑过（lastRunOn，文件里），除非用户要 runOnStartIfDoneToday。
-//
-// 「别每个 tick 重试」是内存里的（一次失败不该让每个 tick 都去撞上游）；
-// 文件里只记「哪天成功跑过」。宿主重启后 triedThisHost 归零 —— 重启往往
-// 正是用户修了点什么之后（改了配置、清了状态、换了密钥），所以到点了就该
-// 再跑一次，而不会被上一次的失败锁死一整天。
-const shouldRun = ({ now, opts, lastRunOn, triedThisHost }) => {
-  if (now < dueAt(now, opts)) return false
-  if (triedThisHost) return false
-  const zone = opts.timezone
-  if (lastRunOn === localDay(now, zone)) return opts.runOnStartIfDoneToday
-  return true
+// dueJobs 是现在该跑的任务：每个 (供应商, 时间槽) 一个，条件是——
+//   槽已到点、该槽今天还没成功跑过（state.done）、这个宿主还没试过（tried）。
+const dueJobs = (now, opts, state, tried) => {
+  const day = localDay(now, opts.timezone)
+  const jobs = []
+  for (const [id, s] of Object.entries(opts.schedules)) {
+    if (!s.enabled || s.times.length === 0) continue
+    for (const time of s.times) {
+      const due = slotDue(now, opts, time)
+      if (now < due) continue
+      const key = id + "\u0000" + time
+      if (tried.has(key)) continue
+      if (state.done?.[day]?.[id]?.includes(time)) continue
+      jobs.push({ id, time, due })
+    }
+  }
+  // 先到的槽先跑，同一时刻按供应商 id
+  jobs.sort((a, b) => a.due - b.due || (a.id < b.id ? -1 : 1))
+  return jobs
 }
 
-// nextDelay 是到下一次检查的毫秒数：到点前等到点（最多一个 tick）。
-const nextDelay = ({ now, opts }) => {
-  const toDue = dueAt(now, opts) - now
-  return toDue > 0 ? Math.min(toDue + 1000, opts.tickMs) : opts.tickMs
+// nextDelay 是到下一次检查的毫秒数：最近的还没到点的槽还有多久，最多一个 tick。
+const nextDelay = (now, opts) => {
+  let best = Infinity
+  for (const [, s] of Object.entries(opts.schedules)) {
+    if (!s.enabled) continue
+    for (const time of s.times) {
+      const delta = slotDue(now, opts, time) - now
+      if (delta > 0 && delta < best) best = delta
+    }
+  }
+  if (best === Infinity) return opts.tickMs
+  return Math.min(best + 1000, opts.tickMs)
 }
 
-// 状态文件：上次是哪一天跑的。宿主会被 magpie 重启（添加、移除、开关插件
-// 都会），重启后本插件重新加载 —— 靠它保证一天只跑一次。
+// 状态文件：哪天哪个槽跑过了。宿主会被 magpie 重启（添加、移除、开关插件
+// 都会），重启后本插件重新加载 —— 靠它保证每个槽一天只跑一次。
 // 它是 input.directory（magpie 的配置目录）下本插件自己的一个文件，不碰
 // magpie 自己的任何文件；读写都包在 try 里。
 const stateFile = (dir) => {
@@ -463,12 +541,24 @@ const readState = (fs, dir) => {
   try {
     const v = JSON.parse(fs.readFileSync(stateFile(dir), "utf8"))
     if (v && typeof v === "object" && !Array.isArray(v)) {
-      const day = (x) => (typeof x === "string" && /^\d{4}-\d{2}-\d{2}$/.test(x) ? x : "")
-      // lastTryOn 是旧版本留下的，不再读；只认「哪天成功跑过」
-      return { version: STATE_VERSION, lastRunOn: day(v.lastRunOn), lastReports: Array.isArray(v.lastReports) ? v.lastReports.slice(-50) : [] }
+      const done = {}
+      if (v.done && typeof v.done === "object" && !Array.isArray(v.done)) {
+        for (const [day, byProvider] of Object.entries(v.done)) {
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue
+          const entry = {}
+          if (byProvider && typeof byProvider === "object") {
+            for (const [id, times] of Object.entries(byProvider)) {
+              const list = Array.isArray(times) ? times.filter((t) => typeof t === "string" && /^\d{2}:\d{2}$/.test(t)) : []
+              if (list.length > 0) entry[id] = list
+            }
+          }
+          if (Object.keys(entry).length > 0) done[day] = entry
+        }
+      }
+      return { version: STATE_VERSION, done, reports: Array.isArray(v.reports) ? v.reports.slice(-50) : [] }
     }
   } catch {}
-  return { version: STATE_VERSION, lastRunOn: "", lastReports: [] }
+  return { version: STATE_VERSION, done: {}, reports: [] }
 }
 
 const writeState = (fs, dir, state) => {
@@ -534,28 +624,32 @@ const start = async (input, options) => {
     say("info", "已按选项关闭（enabled: false），什么都不做。")
     return {}
   }
-  if (opts.providers.length === 0) {
-    say("warn", "还没指定供应商：在插件选项里设置 providers（供应商 id 的数组）后才会运行，例如 magpie plugin options magpie-free-models-keeper '{\"providers\":[\"openrouter\"]}'。现在什么都不做。")
+  const ids = Object.keys(opts.schedules)
+  if (ids.length === 0) {
+    say("warn", "还没配置任何供应商：在插件页面（或供应商编辑器里的「自动更新」面板）里添加，或 magpie plugin options magpie-free-models-keeper '{\"schedules\":{\"nvidia\":{\"enabled\":true,\"times\":[\"04:00\"]}}}'。现在什么都不做。")
     return {}
   }
 
-  const runAll = async () => {
-    const state = readState(fs, dir)
-    say("info", `开始一次运行：${opts.providers.join(", ")}`)
+  const runJobs = async (jobs, state, day) => {
+    say("info", `开始：${jobs.map((j) => `${j.id}@${j.time}`).join(", ")}`)
     const reports = []
     let noMagpie = false
-    for (const id of opts.providers) {
+    for (const job of jobs) {
       try {
-        const r = await withRetries(() => runOnce({ opts, id, fs, onStep: (m) => say("info", `${id}: ${m}`) }), opts)
-        reports.push(r)
-        say("info", `${id}: 完成 —— ${describe(r)}`)
+        const r = await withRetries(() => runOnce({ opts, id: job.id, fs, onStep: (m) => say("info", `${job.id}: ${m}`) }), opts)
+        reports.push({ ...r, time: job.time })
+        say("info", `${job.id}@${job.time}: 完成 —— ${describe(r)}`)
         if (r.failedModels.length > 0) {
           const shown = r.failedModels.slice(0, 8).map((x) => `${x.model}${x.status ? " " + x.status : ""}${x.error ? " " + x.error : ""}`)
-          say("info", `${id}: 没应答的模型（${r.failedModels.length} 个${r.failedModels.length > 8 ? "，只列前 8 个" : ""}）：${shown.join(" ｜ ")}`)
+          say("info", `${job.id}: 没应答的模型（${r.failedModels.length} 个${r.failedModels.length > 8 ? "，只列前 8 个" : ""}）：${shown.join(" ｜ ")}`)
         }
+        // 这个槽成功跑过了：记下，今天不再跑
+        state.done[day] ??= {}
+        state.done[day][job.id] ??= []
+        if (!state.done[day][job.id].includes(job.time)) state.done[day][job.id].push(job.time)
       } catch (e) {
-        say("error", `${id}: 没有完成，什么都没保存 —— ${e.message}`)
-        reports.push({ id, at: new Date().toISOString(), error: e.message })
+        say("error", `${job.id}@${job.time}: 没有完成，什么都没保存 —— ${e.message}`)
+        reports.push({ id: job.id, time: job.time, at: new Date().toISOString(), error: e.message })
         if (e?.code === "no-magpie") noMagpie = true
       }
       // 找不到 magpie 的话剩下的也不会找到
@@ -565,14 +659,12 @@ const start = async (input, options) => {
     const done = reports.filter((r) => !r.error)
     if (done.length > 0) {
       const total = (k) => done.reduce((a, r) => a + (r[k] || 0), 0)
-      say(reports.length === done.length ? "info" : "warn", `运行结束：${reports.length} 个供应商，完成 ${done.length} 个 —— 列表 ${total("listed")} · 免费 ${total("free")} · 测了 ${total("tested")} · 可用 ${total("ok")} · 保存 ${total("kept")} 个模型`)
+      say(reports.length === done.length ? "info" : "warn", `运行结束：${reports.length} 个任务，完成 ${done.length} 个 —— 列表 ${total("listed")} · 免费 ${total("free")} · 测了 ${total("tested")} · 可用 ${total("ok")} · 保存 ${total("kept")} 个模型`)
     } else {
-      say("error", `运行结束：${reports.length} 个供应商，一个都没完成。`)
+      say("error", `运行结束：${reports.length} 个任务，一个都没完成。`)
     }
-    // 今天跑过了（至少一个供应商完整走完四步）。没完成的那些明天会再试。
-    if (done.length > 0) state.lastRunOn = localDay(new Date(), opts.timezone)
-    state.lastReports = reports.map((r) => (r.error ? { id: r.id, at: r.at, error: r.error } : { id: r.id, at: r.at, listed: r.listed, free: r.free, tested: r.tested, ok: r.ok, failed: r.failed, kept: r.kept, note: r.note, saved: r.saved }))
-    if (!writeState(fs, dir, state)) say("warn", "状态文件写不进去（" + stateFile(dir) + "）：宿主重启后今天可能会再跑一次。")
+    state.reports = reports.map((r) => (r.error ? { id: r.id, time: r.time, at: r.at, error: r.error } : { id: r.id, time: r.time, at: r.at, listed: r.listed, free: r.free, tested: r.tested, ok: r.ok, failed: r.failed, kept: r.kept, note: r.note, saved: r.saved }))
+    if (!writeState(fs, dir, state)) say("warn", "状态文件写不进去（" + stateFile(dir) + "）：宿主重启后今天可能再跑一次。")
     return noMagpie
   }
 
@@ -580,13 +672,15 @@ const start = async (input, options) => {
   // rejection 会连累整个宿主（host.js 的 reportUnhandled、#7868），所以这里绝不
   // 让任何东西漏出去 —— 最坏情况是这一轮没跑成，日志里有一行错误。
   // running 保证同一时刻只有一轮：上一轮还没跑完时来了下一次 tick，直接跳过。
+  // tried 是这个宿主实例试过的 (供应商, 槽)：失败也不重试（免得每个 tick 去撞
+  // 上游）；重启宿主归零 —— 重启往往正是用户修了点什么之后。
   let running = false
-  let triedThisHost = false // 这个宿主实例跑过没有：防每个 tick 重试
+  const tried = new Set()
   let pending = null
   let stopped = false
   const tick = async () => {
     if (running) {
-      arm(opts.tickMs) // 上一轮还在跑：过一会儿再看
+      arm(opts.tickMs)
       return
     }
     running = true
@@ -594,14 +688,13 @@ const start = async (input, options) => {
     try {
       const state = readState(fs, dir)
       const now = new Date()
-      if (!shouldRun({ now, opts, lastRunOn: state.lastRunOn, triedThisHost })) {
-        wait = nextDelay({ now, opts }) // 还没到点，或这一轮已经跑过：等到点
+      const jobs = dueJobs(now, opts, state, tried)
+      if (jobs.length === 0) {
+        wait = nextDelay(now, opts)
         return
       }
-      // 这个宿主实例就此算试过，成不成都一样：失败的日子不该每个 tick 都去
-      // 撞上游。重启宿主会归零 —— 那时到点了就再跑。
-      triedThisHost = true
-      await runAll()
+      for (const j of jobs) tried.add(j.id + "\u0000" + j.time)
+      await runJobs(jobs, state, localDay(now, opts.timezone))
     } catch (e) {
       try {
         say("error", `调度出错：${e?.message ?? e}`)
@@ -638,10 +731,11 @@ const start = async (input, options) => {
   try {
     process.once?.("exit", stop)
   } catch {}
-  // 宿主起来后过一会儿先看一眼：已经过了今天的到点时刻而今天还没跑，就跑。
+  // 宿主起来后过一会儿先看一眼：已经过了今天的某个槽而它还没跑，就跑。
   arm(opts.startDelayMs)
 
-  say("info", `已就绪：每天 ${pad(opts.hour)}:00 左右（${opts.timezone === "local" ? "容器本地时间" : opts.timezone}）处理 ${opts.providers.join(", ")}，用 ${magpieExe(opts)}。`)
+  const plan = ids.map((id) => `${id} ${opts.schedules[id].times.join("/")}`).join("，")
+  say("info", `已就绪（${opts.timezone === "local" ? "容器本地时间" : opts.timezone}）：${plan}，用 ${magpieExe(opts)}。`)
   return {}
 }
 
@@ -653,6 +747,11 @@ export const _internal = {
   DEFAULTS,
   StepError,
   mergeOptions,
+  timesOf,
+  scheduleOf,
+  schedulesOf,
+  timezoneOf,
+  wall,
   magpieExe,
   cacheDir,
   liveFile,
@@ -667,8 +766,8 @@ export const _internal = {
   runOnce,
   withRetries,
   localDay,
-  dueAt,
-  shouldRun,
+  slotDue,
+  dueJobs,
   nextDelay,
   readState,
   writeState,

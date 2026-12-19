@@ -1,0 +1,90 @@
+/* The panel's own rules; the bridge's base styles have zero weight, so these
+   win. Keep to the --magpie-* variables so it follows the window's theme. */
+.fmk {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+.fmk-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.fmk-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.fmk-switch-txt {
+  color: var(--magpie-fg);
+}
+.fmk-hint {
+  color: var(--magpie-fg-muted, #888);
+  font-size: 12px;
+}
+.fmk-times {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.fmk-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.fmk-time input[type="time"] {
+  font: inherit;
+  color: var(--magpie-fg);
+  background: var(--magpie-bg);
+  border: 1px solid var(--magpie-border, #444);
+  border-radius: 4px;
+  padding: 2px 4px;
+}
+.fmk-del {
+  border: none;
+  background: none;
+  color: var(--magpie-fg-muted, #888);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 4px;
+}
+.fmk-del:hover {
+  color: var(--magpie-accent, #e2549a);
+}
+.fmk-add,
+.fmk-save {
+  font: inherit;
+  color: var(--magpie-fg);
+  background: var(--magpie-bg);
+  border: 1px solid var(--magpie-border, #444);
+  border-radius: 4px;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+.fmk-save {
+  border-color: var(--magpie-accent, #e2549a);
+  color: var(--magpie-accent, #e2549a);
+}
+.fmk-add {
+  align-self: flex-start;
+}
+.fmk-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.fmk-saved {
+  color: var(--magpie-fg-muted, #888);
+  font-size: 12px;
+  min-height: 1em;
+}
+.fmk.disabled .fmk-times,
+.fmk.disabled .fmk-add,
+.fmk.disabled .fmk-save {
+  opacity: 0.45;
+  pointer-events: none;
+}

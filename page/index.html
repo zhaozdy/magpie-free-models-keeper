@@ -1,0 +1,30 @@
+<!doctype html>
+<!-- The plugin's own page: every provider on this magpie, with its auto-update
+     schedule, edited in one place. It can read the provider list (declared in
+     package.json permissions) and write this plugin's own options. -->
+<meta charset="utf-8">
+<script src="/_magpie/bridge.js"></script>
+<link rel="stylesheet" href="index.css">
+<script src="index.js" defer></script>
+
+<main class="fmk-page">
+  <header class="fmk-head">
+    <h1>Free models keeper</h1>
+    <p class="fmk-sub">每天到点，对每个启用的供应商跑一遍：获取模型 → 仅免费 → 测试模型 → 只选可用并保存。</p>
+  </header>
+
+  <section class="fmk-global">
+    <label class="fmk-field">
+      <span>时区</span>
+      <input type="text" id="tz" placeholder="Asia/Shanghai" spellcheck="false">
+    </label>
+    <span class="fmk-hint">时间按这里的钟点算；容器多半是 UTC，留 Asia/Shanghai 就是北京时间。</span>
+  </section>
+
+  <section class="fmk-list" id="list"></section>
+
+  <footer class="fmk-foot">
+    <span class="fmk-status" id="status"></span>
+    <button type="button" class="fmk-save" id="save">保存全部</button>
+  </footer>
+</main>

@@ -187,7 +187,7 @@ rl.on("close", () => { out({ event: "stdin-closed" }); setTimeout(() => process.
 
 // withMagpie is the options that let a run reach the fake magpie: the shim is
 // named as the executable, and the run starts at once.
-const withMagpie = (more = {}) => ({ providers: ["relay"], magpieExe: SHIM, hour: 0, startDelayMs: 0, maxRetries: 0, retryDelayMs: 0, ...more })
+const withMagpie = (more = {}) => ({ schedules: { relay: { times: ["00:00"] } }, magpieExe: SHIM, startDelayMs: 0, maxRetries: 0, retryDelayMs: 0, ...more })
 
 const logs = (r) => r.lines.filter((e) => e.event === "log")
 const noEscape = (r) => assert.ok(!/UNHANDLED|UNCAUGHT/.test(r.stderr), r.stderr)
@@ -195,7 +195,7 @@ const noEscape = (r) => assert.ok(!/UNHANDLED|UNCAUGHT/.test(r.stderr), r.stderr
 // ---- tests ----------------------------------------------------------------------
 
 test("in a host: the plugin loads at once, writes nothing to stdout, and lets the host exit when magpie closes stdin", async () => {
-  const r = await runHost({ options: { providers: ["relay"], startDelayMs: 3_600_000 } })
+  const r = await runHost({ options: { schedules: { relay: { times: ["04:00"] } }, startDelayMs: 3_600_000 } })
   // every stdout line is one JSON message: nothing a plugin printed got mixed in
   assert.ok(r.lines.every((e) => !e.raw), `stdout carried text that is not a protocol line: ${r.lines.filter((e) => e.raw).map((e) => e.raw)}`)
   const answer = r.lines.find((e) => e.id === 1)
@@ -212,7 +212,7 @@ test("in a host: the plugin loads at once, writes nothing to stdout, and lets th
 test("unconfigured in a host: it says what it needs and stays quiet", async () => {
   const r = await runHost({ options: {} })
   assert.equal(logs(r).length, 1)
-  assert.match(logs(r)[0].message, /providers/)
+  assert.match(logs(r)[0].message, /schedules|配置/)
   assert.equal(logs(r)[0].level, "warn")
   assert.equal(r.code, 0)
   noEscape(r)
@@ -222,13 +222,13 @@ test("a run in a host: refresh, test, models — each a real child process — a
   const r = await runHost({ options: withMagpie(), closeAfterMs: 8000 })
   assert.ok(logs(r).some((e) => /完成 —— 列表 2 · 免费 2 · 测了 2 · 可用 1 · 没应答 1 · 保存 1 个/.test(e.message)), logs(r).map((l) => l.message).join("\n"))
   assert.deepEqual(r.picks, ["a:free"], "b:free did not answer, so it is not picked")
-  assert.ok(r.state?.lastRunOn, "it remembered the day it ran")
+  assert.ok(r.state?.done && Object.keys(r.state.done).length > 0, "it remembered the slot it ran")
   assert.equal(r.code, 0, `code ${r.code}`)
   noEscape(r)
 })
 
 test("no magpie to run: one line in the log, and the host still leaves", async () => {
-  const r = await runHost({ options: { providers: ["relay"], magpieExe: "definitely-not-a-magpie-binary", hour: 0, startDelayMs: 0, maxRetries: 0 }, closeAfterMs: 4000 })
+  const r = await runHost({ options: { schedules: { relay: { times: ["00:00"] } }, magpieExe: "definitely-not-a-magpie-binary", startDelayMs: 0, maxRetries: 0 }, closeAfterMs: 4000 })
   assert.ok(logs(r).some((e) => e.level === "error" && /找不到 magpie/.test(e.message)), logs(r).map((l) => l.message).join("\n"))
   assert.equal(r.code, 0, `code ${r.code}`)
   noEscape(r)
@@ -245,7 +245,7 @@ test("a magpie command still running when magpie stops the host: the host leaves
 })
 
 test("with a broken client (log throws): the plugin still loads and answers", async () => {
-  const r = await runHost({ options: { providers: ["relay"], startDelayMs: 3_600_000 }, patchClient: `input.client.app.log = async () => { throw new Error("the window is gone") }` })
+  const r = await runHost({ options: { schedules: { relay: { times: ["04:00"] } }, startDelayMs: 3_600_000 }, patchClient: `input.client.app.log = async () => { throw new Error("the window is gone") }` })
   const answer = r.lines.find((e) => e.id === 1)
   assert.ok(answer, "answered")
   assert.deepEqual(answer.result.hooks, [])

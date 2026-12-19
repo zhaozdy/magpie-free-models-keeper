@@ -43,10 +43,9 @@ const paid = (n = 1) => ({ input: n, output: n, cache_read: 0, cache_write: 0 })
 //   setState() how the fake misbehaves ({ down, hang, testError, saveError, silent, unknown })
 function fakeMagpie({ live = { fetched: new Date().toISOString(), base: "https://relay.example/v1", models: [] }, failing = [] } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fmk-"))
-  // magpie keeps a provider's fetched list at <XDG_CACHE_HOME>/magpie/models/<id>/.json
-  // (appdir.Cache + catalog.LivePath); the test's XDG_CACHE_HOME is <dir>/cache
+  // magpie keeps a provider's fetched list at <XDG_CACHE_HOME>/magpie/models/<id>.json
   const cache = path.join(dir, "cache")
-  const liveAt = path.join(cache, "magpie", "models", "relay", ".json")
+  const liveAt = path.join(cache, "magpie", "models", "relay.json")
   const at = (name) => path.join(dir, name)
   const json = (name, v) => fs.writeFileSync(at(name), JSON.stringify(v))
   fs.mkdirSync(path.dirname(liveAt), { recursive: true })
@@ -186,8 +185,8 @@ test("every command is asked with NO_COLOR, and inherits the host's environment"
       assert.equal(c.color, "1", "NO_COLOR=1: plain text to parse")
       assert.equal(c.inherited, "yes", "the environment magpie runs with is passed on")
     }
-    // the list is read from where magpie keeps it: <XDG_CACHE_HOME>/magpie/models/<id>/.json
-    assert.equal(K.liveFile(opts(), "relay", { XDG_CACHE_HOME: "/x" }), "/x/magpie/models/relay/.json")
+    // the list is read from where magpie keeps it: <XDG_CACHE_HOME>/magpie/models/<id>.json
+    assert.equal(K.liveFile(opts(), "relay", { XDG_CACHE_HOME: "/x" }), "/x/magpie/models/relay.json")
   } finally {
     f.cleanup()
   }

@@ -215,8 +215,9 @@ const cacheDir = (opts, env = process.env) => {
 }
 
 // liveFile 是 magpie 存某个供应商拉取到的模型列表的文件
-// （catalog.LivePath：<缓存>/models/<id>/.json）。只读。
-const liveFile = (opts, id, env) => cacheDir(opts, env) + "/models/" + id + "/.json"
+// （catalog.LivePath：<缓存>/models/<id>.json —— appdir.JoinFile 是
+// filepath.Join(dir, name+ext)，不是子目录）。只读。
+const liveFile = (opts, id, env) => cacheDir(opts, env) + "/models/" + id + ".json"
 
 // isChatModel：这个列表项是不是一个能对话的模型。magpie 自己把画图的
 // （Draws）、拍视频的（Films）、做 embedding/rerank/语音的（Serves）模型

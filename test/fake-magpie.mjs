@@ -10,7 +10,7 @@
 //   behaviour.json   how to misbehave: { down, hang, testError, saveError, silent: [ids], unknown: [ids] }
 //   failing.json     model ids that don't answer their test
 //   picks.json       the provider's picks, as "saved" so far
-//   cache/magpie/models/relay/.json   the list it "fetched" (catalog.LivePath)
+//   cache/magpie/models/relay.json   the list it "fetched" (catalog.LivePath)
 // and it appends each call to calls.jsonl.
 import fs from "node:fs"
 
@@ -23,7 +23,7 @@ const st = read("behaviour.json")
 const failing = read("failing.json")
 const listed = (() => {
   try {
-    return read("cache/magpie/models/relay/.json").models.length
+    return read("cache/magpie/models/relay.json").models.length
   } catch {
     return 0
   }

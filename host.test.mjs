@@ -118,8 +118,8 @@ async function runHost({ options, behaviour = {}, closeAfterMs = 1500, patchClie
   const config = path.join(dir, "config")
   const json = (file, v) => fs.writeFileSync(file, JSON.stringify(v))
   // what magpie keeps: the provider's fetched list (catalog.LivePath)
-  fs.mkdirSync(path.join(cache, "magpie", "models", "relay"), { recursive: true })
-  json(path.join(cache, "magpie", "models", "relay", ".json"), { fetched: new Date().toISOString(), base: "https://relay.example/v1", models: [{ ID: "a:free" }, { ID: "b:free" }] })
+  fs.mkdirSync(path.join(cache, "magpie", "models"), { recursive: true })
+  json(path.join(cache, "magpie", "models", "relay.json"), { fetched: new Date().toISOString(), base: "https://relay.example/v1", models: [{ ID: "a:free" }, { ID: "b:free" }] })
   // what the fake magpie reads
   json(path.join(dir, "behaviour.json"), behaviour)
   json(path.join(dir, "failing.json"), ["b:free"])

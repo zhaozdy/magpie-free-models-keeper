@@ -69,6 +69,10 @@
   gap: 6px;
   cursor: pointer;
 }
+/* the second switch on a card's head sits next to the first, not pushed apart */
+.fmk-tf {
+  margin-left: 0;
+}
 .fmk-card.off {
   opacity: 0.6;
 }

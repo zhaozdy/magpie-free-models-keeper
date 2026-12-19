@@ -139,20 +139,21 @@ const timesOf = (v) => {
   return out.sort()
 }
 
-// scheduleOf 把一个供应商的时间表规范成 { enabled, times }：
-//   接受 { enabled, times }、数组（当作 times）、字符串（当作一个时间）。
+// scheduleOf 把一个供应商的时间表规范成 { enabled, times, treatAsFree }：
+//   接受 { enabled, times, treatAsFree }、数组（当作 times）、字符串（当作一个时间）。
+// treatAsFree = true 时不做「仅免费」筛选，供应商列出的所有模型都当作免费参与。
 const scheduleOf = (v) => {
-  if (Array.isArray(v)) return { enabled: true, times: timesOf(v) }
-  if (typeof v === "string" || typeof v === "number") return { enabled: true, times: timesOf(v) }
+  if (Array.isArray(v)) return { enabled: true, times: timesOf(v), treatAsFree: false }
+  if (typeof v === "string" || typeof v === "number") return { enabled: true, times: timesOf(v), treatAsFree: false }
   if (v && typeof v === "object") {
     const times = timesOf(v.times)
     const enabled = v.enabled === undefined ? true : asBool(v.enabled, true)
-    return { enabled, times }
+    return { enabled, times, treatAsFree: asBool(v.treatAsFree, false) }
   }
-  return { enabled: true, times: [] }
+  return { enabled: true, times: [], treatAsFree: false }
 }
 
-// schedulesOf 把用户给的配置解析成 { [providerId]: { enabled, times } }。
+// schedulesOf 把用户给的配置解析成 { [providerId]: { enabled, times, treatAsFree } }。
 //   新格式：schedules = { "nvidia": { enabled, times: ["04:00"] }, … }
 //   旧格式（兼容）：providers = ["nvidia"], hour = 4 → 每个供应商每天一次。
 const schedulesOf = (o) => {
@@ -170,7 +171,7 @@ const schedulesOf = (o) => {
   if (Array.isArray(o?.providers) && o.providers.length > 0) {
     const hour = asInt(o?.hour, 0, 23, 4)
     const out = {}
-    for (const id of asArray(o.providers)) out[id.toLowerCase()] = { enabled: true, times: [`${String(hour).padStart(2, "0")}:00`] }
+    for (const id of asArray(o.providers)) out[id.toLowerCase()] = { enabled: true, times: [`${String(hour).padStart(2, "0")}:00`], treatAsFree: false }
     return out
   }
   return {}
@@ -326,26 +327,56 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 // (the "why others aren't" notes after a model are not part of its id).
 //   nvidia/minimaxai/minimax-m3.1-flash
 //   office/relay-a/claude-sonnet-5
+// 其余的说明行（not exposed、magpie model apis、the ids given…、family X: …、
+// 结尾的 http://…/v1、`  +`/`  -` 的挑选变化……）的第一个词里没有 "/"，
+// 或者根本不是模型 id，一律丢掉。
 const parseModelsOutput = (text) => {
   const out = []
   for (const raw of stripAnsi(text).split(/\r?\n/)) {
     const line = raw.trim()
     if (!line) continue
+    if (/^(https?:\/\/|·|\+|-|\/\/)/.test(line)) continue
     // a line is "<provider>/<model>" then, maybe, spaces and a note
-    const m = /^(\S+?\/\S+?)(?:\s+.*)?$/.exec(line)
-    if (m && !out.includes(m[1])) out.push(m[1])
+    const first = line.split(/\s+/)[0]
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*\/\S+$/.test(first)) continue
+    if (!out.includes(first)) out.push(first)
+  }
+  return out
+}
+
+// parseApiOutput reads `magpie model apis <id>`: one model a line, the
+// provider's whole available list (unlike `magpie models`, which shows only the
+// first 24 by default), then the API each is asked on:
+//   relay/a:free  auto
+//   relay/b:free  chat  (your responses is not in force: …)
+// 结尾的 "  · relay has chat, responses · magpie model api …" 第一位是 "·"，
+// 没有模型列表那行的第一位是 "relay"，都过不了下面的检查。
+const parseApiOutput = (text) => {
+  const out = []
+  for (const raw of stripAnsi(text).split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line || line.startsWith("·")) continue
+    const parts = line.split(/\s+/)
+    if (parts.length < 2) continue
+    const ref = parts[0]
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*\/\S+$/.test(ref)) continue
+    if (!/^[A-Za-z][A-Za-z0-9_.-]*$/.test(parts[1])) continue
+    if (!out.includes(ref)) out.push(ref)
   }
   return out
 }
 
 // runOnce 对一个供应商跑完四步，返回一份报告。任何一步失败都抛 StepError，
 // 这时「什么都没保存」—— 供应商的挑选还是原来的样子。
-const runOnce = async ({ opts, id, fs, env = process.env, spawnImpl, onStep = () => {} }) => {
+//
+// treatAsFree = true 是给「magpie 不认为免费」的供应商用的：跳过第 2 步的
+// 「仅免费」筛选，把供应商列出的全部模型都当作免费来测。
+const runOnce = async ({ opts, id, fs, env = process.env, spawnImpl, onStep = () => {}, treatAsFree = false }) => {
   const exe = magpieExe(opts, env)
   // 子进程继承宿主的全部环境变量（HOME / XDG_* / 代理设置……）：magpie 自己
   // 靠它们找到配置目录和缓存目录，和你在终端里运行它是同一个环境。
   const run = (args) => runMagpie({ exe, args, timeoutMs: opts.commandTimeoutMs, spawnImpl, env })
-  const report = { id, at: new Date().toISOString(), listed: 0, free: 0, tested: 0, ok: 0, failed: 0, kept: 0, saved: [], failedModels: [], note: "" }
+  const report = { id, at: new Date().toISOString(), mode: treatAsFree ? "treatAsFree" : "free", listed: 0, free: 0, tested: 0, ok: 0, failed: 0, kept: 0, saved: [], failedModels: [], note: "" }
   const fail = (step, r, doing) => {
     const why = (stripAnsi(r.stderr) || stripAnsi(r.stdout)).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 3).join(" ｜ ")
     return new StepError(step, `${doing}失败：${why || `magpie 退出码 ${r.code}`}`, r.timedOut ? "timeout" : "failed")
@@ -360,6 +391,14 @@ const runOnce = async ({ opts, id, fs, env = process.env, spawnImpl, onStep = ()
   if (r1.code !== 0 || !got) throw fail("refresh", r1, "获取模型")
   report.listed = got.count
 
+  // magpie 这次刷新回来一个模型都没有：下面没什么可筛、可测、可存的。
+  // 「免费的没有，不免费的也没有」这种特例到此为止，一条写命令都不发。
+  if (report.listed === 0) {
+    report.mode = "empty"
+    report.note = "这个供应商现在没有任何模型（免费的没有，不免费的也没有）"
+    return report
+  }
+
   // ---- 2. 仅免费（magpie 自己的判定）------------------------------------
   // 哪些模型免费是 magpie 说了算的：它拿厂商的列表去对照 models.dev 的价格，
   // 还有厂商自己的说法、":free" 后缀。插件不去复刻这套规则（复刻了也会和
@@ -369,18 +408,58 @@ const runOnce = async ({ opts, id, fs, env = process.env, spawnImpl, onStep = ()
   //   c. magpie models —— 读出 magpie 此时暴露的模型，就是它判定的免费集合
   // 供应商原来的模式（仅所选 / 每系最新 / 供应商的列表）在第 4 步保存挑选时
   // 就被替换了；中途出错则按 a 恢复。
-  onStep(`从 ${got.count} 个模型里筛出免费的（magpie 的「仅免费」）`)
+  //
+  // treatAsFree（用户在界面上勾了「视为免费」）跳过 b、c：这个供应商的每个
+  // 模型都当作免费的来测。哪些是它的模型来自两个只读来源：
+  //   · magpie model apis <id> —— 它 Available() 的全部模型，不受「只暴露
+  //     前 24 个」的限制；老版本 magpie 没有这个子命令，读不到就当没有。
+  //   · magpie models —— 它此刻暴露的那些。
+  onStep(treatAsFree ? `把 ${got.count} 个模型都当作免费的（这个供应商勾了「视为免费」）` : `从 ${got.count} 个模型里筛出免费的（magpie 的「仅免费」）`)
   const before = await run(["models"])
-  if (before.code !== 0) throw fail("free", before, "读取模型列表")
+  if (before.code !== 0) throw fail(treatAsFree ? "treat" : "free", before, "读取模型列表")
   const prefix = id + "/"
   const exposedBefore = parseModelsOutput(before.stdout).filter((x) => x.startsWith(prefix)).map((x) => x.slice(prefix.length))
-  const r2 = await run(["provider", "models", id, "free"])
-  if (r2.code !== 0) throw fail("free", r2, "切换到仅免费")
-  const free = await run(["models"])
-  if (free.code !== 0) throw fail("free", free, "读取免费模型")
-  const candidates = parseModelsOutput(free.stdout).filter((x) => x.startsWith(prefix)).map((x) => x.slice(prefix.length))
-  report.free = candidates.length
-  if (candidates.length === 0) report.note = "magpie 判定这个供应商没有免费的模型"
+  // magpie model apis <id>：只读，问「这个供应商的模型都有哪些」。它比
+  // magpie models 全 —— 后者只印暴露出来的，默认最多 24 个。老版本 magpie
+  // 没有这个子命令，读不到就当它什么都没说。
+  const askApis = async () => {
+    const r = await run(["model", "apis", id])
+    if (r.code !== 0 || r.timedOut) return []
+    return parseApiOutput(r.stdout).filter((x) => x.startsWith(prefix)).map((x) => x.slice(prefix.length))
+  }
+  let candidates
+  if (treatAsFree) {
+    candidates = [...new Set([...exposedBefore, ...(await askApis())])]
+    report.free = candidates.length
+  } else {
+    const r2 = await run(["provider", "models", id, "free"])
+    if (r2.code !== 0) throw fail("free", r2, "切换到仅免费")
+    const free = await run(["models"])
+    if (free.code !== 0) throw fail("free", free, "读取免费模型")
+    candidates = parseModelsOutput(free.stdout).filter((x) => x.startsWith(prefix)).map((x) => x.slice(prefix.length))
+    report.free = candidates.length
+  }
+  if (candidates.length === 0) {
+    // 免费的没有 —— 但不免费的有没有？两种情形要分开对待：
+    //   · 还有不免费的模型：照旧写 none（这个供应商一个都不服务）
+    //   · 不免费的也没有：这个供应商现在空得很，如实报告
+    const anyModel = exposedBefore.length > 0 || (await askApis()).length > 0
+    if (!anyModel) {
+      // 免费模式已经把供应商切到「仅免费」了：把它放回运行前暴露的样子
+      // （运行前什么都没暴露就写 none，暴露状况一样）。
+      // 视为免费模式没动过供应商的暴露，一条写命令都不补发。
+      let backNote = ""
+      if (!treatAsFree) {
+        const restore = exposedBefore.length > 0 ? exposedBefore : ["none"]
+        const back = await run(["provider", "models", id, ...restore])
+        backNote = back.code !== 0 ? `；恢复原来的挑选也失败了（magpie 退出码 ${back.code}）：请在编辑器里打开 ${id} 检查它的模型` : ""
+      }
+      report.mode = "empty"
+      report.note = "这个供应商现在没有任何模型（免费的没有，不免费的也没有）" + backNote
+      return report
+    }
+    report.note = "magpie 判定这个供应商没有免费的模型"
+  }
 
   // ---- 3. 测试模型 -------------------------------------------------------
   // ---- 3. 测试模型，4. 只选可用并保存 --------------------------------------
@@ -410,7 +489,7 @@ const runOnce = async ({ opts, id, fs, env = process.env, spawnImpl, onStep = ()
 
     const picks = workingPicks(candidates, failed)
     report.kept = picks.length
-    if (picks.length === 0 && candidates.length > 0) report.note = "所有免费模型都没通过测试，照实保存空列表"
+    if (picks.length === 0 && candidates.length > 0) report.note = treatAsFree ? "所有模型都没通过测试，照实保存空列表" : "所有免费模型都没通过测试，照实保存空列表"
     onStep(`保存 ${picks.length} 个可用的模型`)
     // 一个都没通过时用 none（Select none）：空的挑选列表在 magpie 里意思是
     // 「用供应商的列表」，会把所有模型都放出来。
@@ -420,11 +499,18 @@ const runOnce = async ({ opts, id, fs, env = process.env, spawnImpl, onStep = ()
     return report
   } catch (e) {
     // 回到原来的样子。恢复失败也只能记下来：日志里两行都说清楚。
-    const back = await run(["provider", "models", id, ...(exposedBefore.length > 0 ? exposedBefore : ["all"])])
-    if (back.code !== 0) {
-      e.message += `；恢复原来的挑选也失败了（magpie 退出码 ${back.code}）：请在编辑器里打开 ${id} 检查它的模型`
+    // treatAsFree 模式没动过供应商的模式（「仅免费」那步跳过了），所以只有
+    // 运行前确实暴露着模型才恢复，否则一条写命令都不补发。
+    const restore = exposedBefore.length > 0 ? exposedBefore : treatAsFree ? null : ["all"]
+    if (restore) {
+      const back = await run(["provider", "models", id, ...restore])
+      if (back.code !== 0) {
+        e.message += `；恢复原来的挑选也失败了（magpie 退出码 ${back.code}）：请在编辑器里打开 ${id} 检查它的模型`
+      } else {
+        e.message += `；${id} 的挑选已恢复成运行前的 ${exposedBefore.length} 个`
+      }
     } else {
-      e.message += `；${id} 的挑选已恢复成运行前的 ${exposedBefore.length} 个`
+      e.message += `；${id} 的挑选没有被改动`
     }
     throw e
   }
@@ -495,7 +581,7 @@ const dueJobs = (now, opts, state, tried) => {
       const key = id + "\u0000" + time
       if (tried.has(key)) continue
       if (state.done?.[day]?.[id]?.includes(time)) continue
-      jobs.push({ id, time, due })
+      jobs.push({ id, time, due, treatAsFree: !!s.treatAsFree })
     }
   }
   // 先到的槽先跑，同一时刻按供应商 id
@@ -625,7 +711,7 @@ const start = async (input, options) => {
     let noMagpie = false
     for (const job of jobs) {
       try {
-        const r = await withRetries(() => runOnce({ opts, id: job.id, fs, onStep: (m) => say("info", `${job.id}: ${m}`) }), opts)
+        const r = await withRetries(() => runOnce({ opts, id: job.id, fs, treatAsFree: !!job.treatAsFree, onStep: (m) => say("info", `${job.id}: ${m}`) }), opts)
         reports.push({ ...r, time: job.time })
         say("info", `${job.id}@${job.time}: 完成 —— ${describe(r)}`)
         if (r.failedModels.length > 0) {
@@ -652,7 +738,7 @@ const start = async (input, options) => {
     } else {
       say("error", `运行结束：${reports.length} 个任务，一个都没完成。`)
     }
-    state.reports = reports.map((r) => (r.error ? { id: r.id, time: r.time, at: r.at, error: r.error } : { id: r.id, time: r.time, at: r.at, listed: r.listed, free: r.free, tested: r.tested, ok: r.ok, failed: r.failed, kept: r.kept, note: r.note, saved: r.saved }))
+    state.reports = reports.map((r) => (r.error ? { id: r.id, time: r.time, at: r.at, error: r.error } : { id: r.id, time: r.time, at: r.at, mode: r.mode, listed: r.listed, free: r.free, tested: r.tested, ok: r.ok, failed: r.failed, kept: r.kept, note: r.note, saved: r.saved }))
     if (!writeState(fs, dir, state)) say("warn", "状态文件写不进去（" + stateFile(dir) + "）：宿主重启后今天可能再跑一次。")
     return noMagpie
   }
@@ -745,6 +831,7 @@ export const _internal = {
   parseTestOutput,
   parseRefreshOutput,
   parseModelsOutput,
+  parseApiOutput,
   runMagpie,
   workingPicks,
   chunk,

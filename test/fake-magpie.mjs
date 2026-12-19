@@ -37,10 +37,25 @@ const out = (code, text = "", err = "") => {
 }
 
 const [verb, what, id, ...rest] = args
-if (verb !== "provider" && verb !== "models") out(2, "", "unknown command " + verb + "\n")
+if (verb !== "provider" && verb !== "models" && verb !== "model") out(2, "", "unknown command " + verb + "\n")
 if (verb === "provider" && (st.unknown ?? []).includes(id)) out(1, "", "provider " + what + ": magpie has no provider " + id + "\n")
 
-if (verb === "models") {
+if (verb === "model") {
+  // model_api_cli.go: `magpie model apis <id>` prints every model the provider
+  // has available, "<id>/<model>  <api>" a line, then the note about the APIs.
+  // With no models at all it prints a muted line and exits 0.
+  const all = read("all.json")
+  if (what !== "apis") out(0, "", "the fake magpie knows not: model " + what + "\n")
+  if (st.noApis) out(2, "", "unknown command model\n")
+  if (st.noModels) out(0, "  " + id + " lists no models yet · magpie provider models " + id + "\n")
+  if (all.length === 0) out(0, "  " + id + " lists no models yet · magpie provider models " + id + "\n")
+  if (st.multiApi) out(0, all.map((m) => id + "/" + m + "  auto\n").join(""))
+  out(
+    0,
+    all.map((m) => id + "/" + m + "  auto\n").join("") +
+      "  " + id + " has one API only, so each model is asked on it\n",
+  )
+} else if (verb === "models") {
   // one model a line as provider/model, as `magpie models` prints them
   let ms
   if (state.mode === "free") ms = free

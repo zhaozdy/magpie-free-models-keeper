@@ -113,6 +113,21 @@ test("parseModelsOutput reads provider/model a line, with any note after it", ()
   assert.deepEqual(K.parseModelsOutput(""), [])
 })
 
+test("parseApiOutput reads model apis: a model a line with the API beside it", () => {
+  const text = [
+    "relay/a:free                      auto",
+    "relay/b:free  chat  (your responses is not in force: no responses URL now, or only one API)",
+    "relay/c:free                      responses",
+    "  · relay has chat, responses · magpie model api <provider/model> <api>",
+  ].join("\n")
+  assert.deepEqual(K.parseApiOutput(text), ["relay/a:free", "relay/b:free", "relay/c:free"])
+  // no models yet: one muted line, no model at all
+  assert.deepEqual(K.parseApiOutput("  relay lists no models yet · magpie provider models relay\n"), [])
+  assert.deepEqual(K.parseApiOutput(""), [])
+  // the note lines have no API word beside the id, so they don't become models
+  assert.deepEqual(K.parseApiOutput("  relay has one API only, so each model is asked on it\n"), [])
+})
+
 // ---- the four steps, through a real child process ----------------------------
 
 test("the four steps: refresh, Free only (magpie's), test them, save those that answered", async () => {
@@ -214,6 +229,83 @@ test("every free model fails its test: as told, Select none is saved", async () 
     assert.deepEqual(f.calls().at(-1).args, ["provider", "models", "relay", "none"])
     assert.deepEqual(f.state().picks, [])
     assert.match(report.note, /照实保存空列表/)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("treatAsFree: every model the provider has is a candidate, paid or not", async () => {
+  const f = fakeMagpie({ all: ["a:free", "b:free", "paid-1"], free: ["a:free", "b:free"], picks: ["old-pick"] })
+  try {
+    const steps = []
+    const report = await K.runOnce({ opts: opts(), id: "relay", fs, env: f.env, spawnImpl: f.spawnImpl, treatAsFree: true, onStep: (s) => steps.push(s) })
+    assert.equal(report.mode, "treatAsFree")
+    assert.equal(report.free, 4)
+    // the provider was never switched to Free only: the mode is left alone
+    assert.equal(f.calls().filter((c) => c.args[1] === "models" && c.args[3] === "free").length, 0)
+    // "model apis" names the models magpie has, past the 24 `magpie models` serves
+    assert.deepEqual(f.calls().find((c) => c.args[1] === "test").args, ["provider", "test", "relay", "old-pick", "a:free", "b:free", "paid-1"])
+    assert.equal(report.ok, 4)
+    assert.deepEqual(report.saved, ["old-pick", "a:free", "b:free", "paid-1"])
+    assert.deepEqual(steps.map((s) => s.replace(/\d+/g, "N")), ["获取模型", "把 N 个模型都当作免费的（这个供应商勾了「视为免费」）", "测试 N 个模型", "保存 N 个可用的模型"])
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("treatAsFree on a magpie without `model apis`: the exposed models are the candidates", async () => {
+  const f = fakeMagpie({ all: ["a:free", "b:free"], free: ["a:free"], picks: ["old-pick"] })
+  try {
+    f.setState({ noApis: true })
+    const report = await K.runOnce({ opts: opts(), id: "relay", fs, env: f.env, spawnImpl: f.spawnImpl, treatAsFree: true })
+    assert.equal(report.ok, 1)
+    assert.deepEqual(report.saved, ["old-pick"])
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("no models at all: refresh says zero, and no write command is sent", async () => {
+  const f = fakeMagpie({ all: [], free: [], picks: [] })
+  try {
+    const report = await K.runOnce({ opts: opts(), id: "relay", fs, env: f.env, spawnImpl: f.spawnImpl })
+    assert.equal(report.listed, 0)
+    assert.equal(report.mode, "empty")
+    assert.equal(report.ok, 0)
+    assert.equal(f.calls().filter((c) => c.args[1] === "models" && c.args.length > 3).length, 0)
+    // nothing exposed, nothing tested, nothing written
+    assert.equal(f.calls().filter((c) => c.args[1] === "test").length, 0)
+    assert.deepEqual(f.state(), { mode: "picks", picks: [] })
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("treatAsFree with no free and no paid model: nothing is written", async () => {
+  // the refresh line says zero, so the plugin stops before asking anything else
+  const f = fakeMagpie({ all: [], free: [], picks: [] })
+  try {
+    const report = await K.runOnce({ opts: opts(), id: "relay", fs, env: f.env, spawnImpl: f.spawnImpl, treatAsFree: true })
+    assert.equal(report.mode, "empty")
+    assert.equal(f.calls().filter((c) => c.args[1] === "models" && c.args.length > 3).length, 0)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("a provider that has neither free nor paid models: no test, and the switch to Free only is undone", async () => {
+  // refresh reports models, but nothing is exposed and `model apis` names none either
+  const f = fakeMagpie({ all: ["a:free"], free: [], picks: [] })
+  try {
+    f.setState({ noModels: true, noApis: true })
+    const report = await K.runOnce({ opts: opts(), id: "relay", fs, env: f.env, spawnImpl: f.spawnImpl })
+    assert.equal(report.mode, "empty")
+    assert.equal(report.ok, 0)
+    assert.match(report.note, /没有任何模型/)
+    assert.equal(f.calls().filter((c) => c.args[1] === "test").length, 0, "nothing to test")
+    // the provider was put back to "nothing exposed", which is what it exposed before
+    assert.deepEqual(f.calls().at(-1).args, ["provider", "models", "relay", "none"])
+    assert.deepEqual(f.state(), { mode: "none", picks: [] })
   } finally {
     f.cleanup()
   }
@@ -519,17 +611,17 @@ test("localDay is the calendar day", () => {
 test("options fall back to their defaults when missing or of the wrong type", () => {
   assert.deepEqual(K.mergeOptions(undefined), K.mergeOptions({}))
   assert.deepEqual(K.mergeOptions({}).schedules, {}, "no schedules by default")
-  assert.deepEqual(K.mergeOptions({ schedules: { NVIDIA: { times: ["4:30", "04:30", 7] } } }).schedules, { nvidia: { enabled: true, times: ["04:30", "07:00"] } })
+  assert.deepEqual(K.mergeOptions({ schedules: { NVIDIA: { times: ["4:30", "04:30", 7] } } }).schedules, { nvidia: { enabled: true, times: ["04:30", "07:00"], treatAsFree: false } })
   assert.equal(K.mergeOptions({ enabled: "yes" }).enabled, true)
   assert.equal(K.mergeOptions({ maxRetries: 0 }).maxRetries, 0)
   assert.equal(K.mergeOptions({ testBatchSize: 1.5 }).testBatchSize, K.DEFAULTS.testBatchSize, "not an integer: the default")
   // the old providers + hour form still works
-  assert.deepEqual(K.mergeOptions({ providers: ["a", " a "], hour: 7 }).schedules, { a: { enabled: true, times: ["07:00"] } })
+  assert.deepEqual(K.mergeOptions({ providers: ["a", " a "], hour: 7 }).schedules, { a: { enabled: true, times: ["07:00"], treatAsFree: false } })
   // a broken schedule is dropped, not a crash
   assert.deepEqual(K.mergeOptions({ schedules: { x: { times: ["not a time"] } } }).schedules, {})
   assert.deepEqual(K.mergeOptions({ schedules: { x: null } }).schedules, {})
   // a bare number is a valid hour, as a bare time string is
-  assert.deepEqual(K.mergeOptions({ schedules: { x: 5 } }).schedules, { x: { enabled: true, times: ["05:00"] } })
+  assert.deepEqual(K.mergeOptions({ schedules: { x: 5 } }).schedules, { x: { enabled: true, times: ["05:00"], treatAsFree: false } })
 })
 
 test("magpie is the host's own executable (MAGPIE_EXE), else the one on the PATH", () => {

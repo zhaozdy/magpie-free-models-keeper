@@ -102,7 +102,7 @@ const run = async ({ src, ids, classes, roots, context, options, providers }) =>
 }
 
 const pageIds = ["tz", "list", "status", "save"]
-const panelIds = ["on", "times", "add", "saved", "save"]
+const panelIds = ["on", "treatFree", "times", "add", "saved", "save"]
 
 test("the page lists every provider and saves a schedule for each", async () => {
   const providers = [
@@ -142,6 +142,7 @@ test("the page lists every provider and saves a schedule for each", async () => 
   assert.equal(out.schedules["workbuddy-2"].enabled, true)
   // enabled with a time typed in
   assert.deepEqual(out.schedules["workbuddy-2"].times, ["21:30"])
+  assert.equal(out.schedules["workbuddy-2"].treatAsFree, false)
   // enabled but no time typed in: 04:00 so the backend does not drop it
   assert.deepEqual(out.schedules["nvidia"].times, ["04:00"])
   // untouched providers are not written
@@ -178,9 +179,9 @@ test("the page keeps schedules of providers it does not list, and merges with th
   r.byId.get("save").onclick()
   await tick()
   const out = r.getSaved()
-  assert.deepEqual(out.schedules["ghost"], { enabled: true, times: ["01:00"] })
+  assert.deepEqual(out.schedules["ghost"], { enabled: true, times: ["01:00"], treatAsFree: false })
   assert.deepEqual(out.schedules["cline"], { enabled: true, times: ["02:00"] })
-  assert.deepEqual(out.schedules["nvidia"], { enabled: true, times: ["04:00"] })
+  assert.deepEqual(out.schedules["nvidia"], { enabled: true, times: ["04:00"], treatAsFree: false })
   assert.equal(out.testBatchSize, 10, "unrelated options survive")
 })
 
@@ -228,7 +229,7 @@ test("the panel edits only its own provider", async () => {
   // nvidia untouched
   assert.deepEqual(out.schedules.nvidia, { enabled: true, times: ["04:00"] })
   // workbuddy-2 off but still has its time
-  assert.deepEqual(out.schedules["workbuddy-2"], { enabled: false, times: ["05:00"] })
+  assert.deepEqual(out.schedules["workbuddy-2"], { enabled: false, times: ["05:00"], treatAsFree: false })
   assert.equal(r.byId.get("saved").textContent, "已保存")
 })
 

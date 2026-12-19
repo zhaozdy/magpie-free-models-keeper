@@ -1,6 +1,6 @@
 {
   "name": "magpie-free-models-keeper",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "description": "magpie plugin: on each provider's own schedule, press its buttons for it — fetch the model list, keep the free ones (Free only), test them (Test models), and save those that answer as its picks (Working only). Runs magpie's own commands; no keys. A panel in every provider's editor and a page set the schedule.",
   "type": "module",
   "main": "./index.mjs",
@@ -30,7 +30,7 @@
     "name": "Free models keeper",
     "summary": {
       "en": "On each provider's schedule: fetch the list, keep the free ones, test them, save those that answer — magpie's own buttons, pressed for you.",
-      "zh": "按每个供应商的时间表，定时替你按一遍：获取模型、仅免费、测试模型、只选可用并保存。全部用 magpie 自带的功能。"
+      "zh": "按每个供应商的时间表，定时替你按一遍：获取模型、仅免费、测试模型、只选可用并保存。全部用 magpie 自带的功能。每个供应商还能勾「视为免费」，把它的全部模型都当免费的来测。"
     },
     "panels": [
       {

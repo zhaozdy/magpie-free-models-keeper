@@ -1,0 +1,6 @@
+# Nothing but what magpie loads and what a reader wants.
+node_modules/
+verify/
+*.log
+.DS_Store
+Thumbs.db

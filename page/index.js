@@ -31,7 +31,7 @@
     let shown = [] // [{ id, name }] as drawn
     let signature = null
     let tzEdited = false
-    // provider id -> { enabled, times } that the reader changed here and has
+    // provider id -> { enabled, times, treatAsFree } that the reader changed here and has
     // not saved yet: a re-read of the options leaves these alone
     const edited = new Map()
     // provider id -> { id, name, card, state, paint }
@@ -40,7 +40,7 @@
     const stateOf = (pid) => {
       if (edited.has(pid)) return edited.get(pid)
       const sched = opts?.schedules?.[pid]
-      return { enabled: !!sched?.enabled, times: textsOf(sched) }
+      return { enabled: !!sched?.enabled, times: textsOf(sched), treatAsFree: !!sched?.treatAsFree }
     }
 
     const renderTimes = (rec, box) => {
@@ -111,13 +111,30 @@
       const swt = document.createElement("span")
       swt.textContent = "启用"
       sw.append(cb, swt)
-      head.append(nameEl, idEl, sw)
+
+      // 视为免费：这个供应商的模型 magpie 不认为是免费的，也照样自动更新
+      // （跳过「仅免费」，把它列出的所有模型都当作免费的来测）
+      const tf = document.createElement("label")
+      tf.className = "fmk-switch fmk-tf"
+      tf.title = "跳过「仅免费」：这个供应商列出的所有模型都当作免费的来测，可用的写回去"
+      const tfCb = document.createElement("input")
+      tfCb.type = "checkbox"
+      tfCb.onchange = () => {
+        rec.state.treatAsFree = tfCb.checked
+        edited.set(rec.id, rec.state)
+      }
+      const tfTxt = document.createElement("span")
+      tfTxt.textContent = "视为免费"
+      tf.append(tfCb, tfTxt)
+
+      head.append(nameEl, idEl, sw, tf)
 
       const times = document.createElement("div")
       times.className = "fmk-times"
 
       rec.paint = () => {
         cb.checked = !!rec.state.enabled
+        tfCb.checked = !!rec.state.treatAsFree
         card.classList.toggle("off", !rec.state.enabled)
         renderTimes(rec, times)
       }
@@ -184,7 +201,7 @@
             const rec = cards.get(p.id)
             if (!rec || edited.has(p.id)) continue
             const st = stateOf(p.id)
-            if (st.enabled === rec.state.enabled && sameList(st.times, rec.state.times)) continue
+            if (st.enabled === rec.state.enabled && st.treatAsFree === rec.state.treatAsFree && sameList(st.times, rec.state.times)) continue
             rec.state = st
             rec.paint()
           }
@@ -208,7 +225,7 @@
         // 启用了却一个时间都没有：按 04:00 保存，不然后端（和调度器）
         // 会当作没配，勾了启用也永远不跑。
         const times = seen.length > 0 ? seen : st.enabled ? ["04:00"] : []
-        if (times.length > 0 || st.enabled) out[pid] = { enabled: !!st.enabled, times }
+        if (times.length > 0 || st.enabled) out[pid] = { enabled: !!st.enabled, times, treatAsFree: !!st.treatAsFree }
       }
       return out
     }

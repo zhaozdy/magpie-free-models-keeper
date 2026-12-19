@@ -34,7 +34,11 @@
 
     function readSched() {
       const s = opts?.schedules?.[pid]
-      const out = { enabled: !!s?.enabled, times: Array.isArray(s?.times) ? s.times.slice() : [] }
+      const out = {
+        enabled: !!s?.enabled,
+        times: Array.isArray(s?.times) ? s.times.slice() : [],
+        treatAsFree: !!s?.treatAsFree,
+      }
       return out
     }
     const sameTimes = (a, b) => a.length === b.length && a.every((x, i) => x === b[i])
@@ -77,6 +81,7 @@
 
     const render = () => {
       $("on").checked = !!sched.enabled
+      $("treatFree").checked = !!sched.treatAsFree
       if (root) root.classList.toggle("disabled", !sched.enabled)
       renderTimes()
       setDirty(false)
@@ -96,7 +101,7 @@
         opts = fresh
         const next = readSched()
         if (dirty) return
-        if (inited && next.enabled === sched.enabled && sameTimes(next.times, sched.times)) return
+        if (inited && next.enabled === sched.enabled && next.treatAsFree === sched.treatAsFree && sameTimes(next.times, sched.times)) return
         sched = next
         render()
       } catch (e) {
@@ -107,6 +112,11 @@
     $("on").onchange = () => {
       sched.enabled = $("on").checked
       render()
+      setDirty(true)
+    }
+
+    $("treatFree").onchange = () => {
+      sched.treatAsFree = $("treatFree").checked
       setDirty(true)
     }
 
@@ -126,7 +136,7 @@
       seen.sort()
       // 启用了却一个时间都没有：按 04:00 保存，不然后端会当作没配。
       const times = seen.length > 0 ? seen : sched.enabled ? ["04:00"] : []
-      const entry = { enabled: !!sched.enabled, times }
+      const entry = { enabled: !!sched.enabled, times, treatAsFree: !!sched.treatAsFree }
       try {
         // 先把服务器上的当前值读回来，只改自己这个供应商那一项：
         // 别的面板、别的供应商的设置不会被这个面板开页时的旧副本盖掉。

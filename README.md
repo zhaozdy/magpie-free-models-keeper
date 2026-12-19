@@ -1,0 +1,114 @@
+# magpie-free-models-keeper
+
+一个 [magpie](https://github.com/yetone/magpie) 插件：**每天定时**，替你对指定的供应商按一遍 magpie 自带的四个按钮：
+
+1. **获取模型** —— 拉取上游的模型列表
+2. **仅免费** —— 筛出免费的模型
+3. **测试模型** —— 给每个免费模型发一个极小的请求，看它能不能应答
+4. **只选可用 → 保存** —— 把应答了的保存为这个供应商的挑选
+
+这四件事都是 magpie 本来就有的功能，插件只是让它们自动化。所有请求都由 **magpie 自己发出**（用它已经保存的密钥、代理和设置），插件完全不接触供应商的 API，不需要任何额外的密钥、权限或设置。
+
+## 安装
+
+```sh
+magpie plugin add ./magpie-free-models-keeper
+```
+
+或者从 git：`magpie plugin add github:你的用户名/magpie-free-models-keeper`。
+
+## 配置要处理哪些供应商
+
+`providers` 是供应商 **id** 的数组——Providers 页每一行的灰色小字，或者 `magpie providers` 输出的第二列：
+
+```sh
+magpie plugin options magpie-free-models-keeper '{"providers":["openrouter","my-relay"]}'
+```
+
+不指定 `providers` 时插件什么都不做，只在日志里提醒一句。这是有意的：装上插件不该悄悄改掉任何供应商。
+
+## 选项
+
+| 选项 | 默认 | 说明 |
+| --- | --- | --- |
+| `providers` | `[]` | 要处理的供应商 id。空 = 不处理任何供应商 |
+| `hour` | `4` | 本机时间每天几点跑（0–23） |
+| `jitterMinutes` | `0` | 到点后最多再晚几分钟（错峰用） |
+| `enabled` | `true` | 设为 `false` 暂停 |
+| `testBatchSize` | `10` | 一批同时测多少个模型（magpie 自己按 4 并发、整批 90 秒上限执行，模型多时自动分批） |
+| `maxRetries` | `1` | 某一步失败时的重试次数 |
+| `retryDelayMs` | `20000` | 重试间隔 |
+| `commandTimeoutMs` | `150000` | 每条 magpie 命令最多等多久 |
+| `runOnStartIfDoneToday` | `false` | magpie 启动时如果今天已经成功跑过，要不要再跑一次 |
+| `magpieExe` | 宿主给的 `MAGPIE_EXE`，否则 `PATH` 上的 `magpie` | magpie 可执行文件（一般不用设） |
+
+## 它怎么工作
+
+每一步都是 magpie 自己的命令行，和窗口里的按钮是同一份代码：
+
+| 按钮 | 命令 |
+| --- | --- |
+| 获取模型 | `magpie provider refresh <id>` |
+| 仅免费 | 读 magpie 自己存的列表文件（**只读**），按 magpie 的「仅免费」规则筛 |
+| 测试模型 | `magpie provider test <id> <模型…>` |
+| 只选可用 + 保存 | `magpie provider models <id> <通过的模型…>` |
+
+- **"仅免费"的判定**和 magpie 窗口里的 FREE 徽章完全一致：厂商声明免费、在这个供应商上标价 $0、或 id 以 `:free` 结尾。画图、视频、embedding 等非对话模型不算。
+- **"只选可用"的语义**和窗口里的按钮一致：测试失败的取消挑选；测试成功的保留。
+- **挑选之外没有别的了。** 保存挑选后，供应商就处于「仅所选」模式；两次运行之间新上架的免费模型要等下一次运行才会加入。
+
+## 行为说明
+
+- **一天只跑一次。** 跑过的日期记在配置目录下的 `free-models-keeper.json` 里。magpie 重启插件宿主（添加/移除/开关任何插件都会）后，插件重新加载，靠这个文件知道今天已经跑过，不会再跑一遍。
+- **失败的日子也只试一次。** 如果某天所有供应商都没跑成（上游宕机、命令挂住……），这一天**不会**每隔几分钟再去撞一遍上游，而是留到明天的到点再试。`runOnStartIfDoneToday` 只对「今天成功过」的情况有效。
+- **什么时候跑。** 每天到 `hour` 点之后的第一次检查时跑；如果 magpie 那时没开着，下次启动时发现「今天到点了但还没跑」会补跑一次。
+- **全部失败时照实保存空列表。** 如果某天所有免费模型都没应答，供应商的挑选会被清空（相当于「全不选」），agent 在该供应商恢复前用不了它的模型，第二天自动重试。
+- **任何一步出错，什么都不改。** 供应商的挑选保持原来的样子。
+
+## 对 magpie 的影响：没有
+
+这是按硬性要求做的，针对的是插件宿主源码（`host.js`）里会导致「所有插件的供应商一起下线」的几个机制：
+
+- 不提供供应商、不登录任何服务、**没有返回任何钩子**
+- **不往 stdout 写任何东西**（那会破坏宿主的协议线），日志只走 `client.app.log`
+- **定时器全部 `unref`**：magpie 关掉宿主时它能干净退出，不会被拖住
+- **magpie 命令还在跑时宿主被停掉，宿主照样能退出**（有测试）
+- **插件函数永不抛出、永不漏出未处理的 rejection**
+- 没配置 `providers` 时什么都不做
+- 写 magpie 的缓存列表文件？**从不**，只读。它自己的状态文件是配置目录下的 `free-models-keeper.json`，可随手删
+
+卸载：`magpie plugin remove magpie-free-models-keeper`。供应商的挑选保持最后一次保存的样子。
+
+## 看日志
+
+插件只通过 `client.app.log` 写日志，在 magpie 的日志里以 `plugin [level]: [free-models-keeper] …` 的形式出现：
+
+```
+plugin info: [free-models-keeper] 已就绪：每天 04:00 左右（本机时间）处理 openrouter，用 /opt/magpie/bin/magpie。
+plugin info: [free-models-keeper] 开始一次运行：openrouter
+plugin info: [free-models-keeper] openrouter: 获取模型
+plugin info: [free-models-keeper] openrouter: 从 312 个模型里筛出免费的
+plugin info: [free-models-keeper] openrouter: 测试 10 个模型
+plugin info: [free-models-keeper] openrouter: 保存 9 个可用的模型
+plugin info: [free-models-keeper] openrouter: 完成 —— 列表 312 · 免费 27 · 测了 27 · 可用 9 · 没应答 18 · 保存 9 个
+plugin info: [free-models-keeper] openrouter: 没应答的模型（18 个，只列前 8 个）：deepseek/deepseek-v4:free 503 no available channel ｜ …
+plugin info: [free-models-keeper] 运行结束：1 个供应商，完成 1 个 —— 列表 312 · 免费 27 · 测了 27 · 可用 9 · 保存 9 个模型
+```
+
+## 测试
+
+```sh
+npm test     # node --test index.test.mjs host.test.mjs
+```
+
+不需要任何依赖。`index.test.mjs` 用一个假的 `magpie`（`test/fake-magpie.mjs`，输出格式照 magpie 命令行的源码写）通过**真实的子进程**跑完四步和各种失败路径；`host.test.mjs` 用 magpie 自己的加载规则（`host.js` 的 `entries`/`servers`）在子进程里加载插件，检查它不拖住宿主退出、不往协议流里写东西、不漏出未处理的 rejection、命令挂住时宿主也能停。
+
+## 兼容性
+
+- magpie 带 `provider refresh` / `provider test` / `provider models` 命令的版本。
+- 运行在 magpie 的插件宿主（Bun）里；在 Node 20+ 下也能加载。
+- Windows、macOS、Linux。Windows 上用 npm 全局装的 magpie 是一个 `.cmd`，插件会经 shell 运行它。
+
+## 许可证
+
+MIT

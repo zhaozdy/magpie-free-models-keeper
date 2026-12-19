@@ -1,0 +1,29 @@
+{
+  "name": "magpie-free-models-keeper",
+  "version": "0.2.0",
+  "description": "magpie plugin: every day, press a provider's own buttons for it — fetch the model list, keep the free ones (Free only), test them (Test models), and save those that answer as its picks (Working only). Runs magpie's own commands; no keys, no permissions.",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": ["index.mjs", "README.md", "LICENSE"],
+  "keywords": ["magpie", "magpie-plugin", "opencode", "opencode-plugin", "free-models", "provider"],
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test index.test.mjs host.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "magpie": {
+    "name": "Free models keeper",
+    "summary": {
+      "en": "Every day: fetch the model list, keep the free ones, test them, and save those that answer — with magpie's own buttons, pressed for you.",
+      "zh": "每天定时替你按一遍：获取模型、仅免费、测试模型、只选可用并保存。全部用 magpie 自带的功能。"
+    },
+    "options": {
+      "enabled": true,
+      "providers": [],
+      "hour": 4,
+      "jitterMinutes": 0
+    }
+  }
+}
